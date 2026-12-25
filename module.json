@@ -1,8 +1,8 @@
 {
   "id": "sr6-ru",
   "title": "SR6 — Русские компендиумы (RU)",
-  "description": "Компендиумы Shadowrun 6 на русском (перевод Core Rulebook) для системы shadowrun6-eden: качества и недостатки, заклинания, снаряжение (оружие, броня, электроника, устройства, биотехнологии, магические товары, транспорт и дроны, токсины). Добавлен компендиум «Духи (RU)» — 6 призываемых духов (воды, воздуха, огня, зверей, предков, земли).",
-  "version": "0.6.0",
+  "description": "Компендиумы Shadowrun 6 на русском (перевод Core Rulebook) для системы shadowrun6-eden: качества и недостатки, заклинания, снаряжение (оружие, броня, электроника, устройства, биотехнологии, магические товары, транспорт и дроны, токсины). Добавлен компендиум «Духи (RU)» — 6 призываемых духов (воды, воздуха, огня, зверей, предков, земли). Добавлены компендиумы «Метамагия (RU)» (9 метамагий), «Духи-наставники (RU)» (16 архетипов), «Спрайты (RU)» (5 видов) и «Способности спрайтов (RU)» (11 способностей).",
+  "version": "0.7.0",
   "compatibility": {
     "minimum": "13",
     "verified": "14"
@@ -42,6 +42,34 @@
       "label": "Духи (RU)",
       "type": "Actor",
       "path": "packs/spirits-ru",
+      "system": "shadowrun6-eden"
+    },
+    {
+      "name": "metamagic-ru",
+      "label": "Метамагия (RU)",
+      "type": "Item",
+      "path": "packs/metamagic-ru",
+      "system": "shadowrun6-eden"
+    },
+    {
+      "name": "mentor-spirits-ru",
+      "label": "Духи-наставники (RU)",
+      "type": "Item",
+      "path": "packs/mentor-spirits-ru",
+      "system": "shadowrun6-eden"
+    },
+    {
+      "name": "sprites-ru",
+      "label": "Спрайты (RU)",
+      "type": "Actor",
+      "path": "packs/sprites-ru",
+      "system": "shadowrun6-eden"
+    },
+    {
+      "name": "spritepowers-ru",
+      "label": "Способности спрайтов (RU)",
+      "type": "Item",
+      "path": "packs/spritepowers-ru",
       "system": "shadowrun6-eden"
     }
   ],
