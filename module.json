@@ -1,8 +1,8 @@
 {
-  "id": "sr6-qualities-ru",
-  "title": "SR6 — Качества и недостатки (RU)",
-  "description": "Компендиум качеств и недостатков SR6 (русский перевод Core Rulebook) для системы shadowrun6-eden",
-  "version": "0.1.2",
+  "id": "sr6-ru",
+  "title": "SR6 — Русские компендиумы (RU)",
+  "description": "Компендиумы Shadowrun 6 на русском (перевод Core Rulebook) для системы shadowrun6-eden: качества и недостатки, заклинания.",
+  "version": "0.2.0",
   "compatibility": {
     "minimum": "13",
     "verified": "14"
@@ -12,15 +12,22 @@
       "name": "Веда (Ouroboros)"
     }
   ],
-  "url": "https://github.com/miophileo/sr6-qualities-ru",
-  "manifest": "https://raw.githubusercontent.com/miophileo/sr6-qualities-ru/main/module.json",
-  "download": "https://github.com/miophileo/sr6-qualities-ru/releases/download/v0.1.2/sr6-qualities-ru.zip",
+  "url": "https://github.com/miophileo/sr6-ru",
+  "manifest": "https://raw.githubusercontent.com/miophileo/sr6-ru/main/module.json",
+  "download": "https://github.com/miophileo/sr6-ru/releases/download/v0.2.0/sr6-ru.zip",
   "packs": [
     {
       "name": "qualities-ru",
       "label": "Качества и недостатки (RU)",
       "type": "Item",
       "path": "packs/qualities-ru",
+      "system": "shadowrun6-eden"
+    },
+    {
+      "name": "spells-ru",
+      "label": "Заклинания (RU)",
+      "type": "Item",
+      "path": "packs/spells-ru",
       "system": "shadowrun6-eden"
     }
   ],
