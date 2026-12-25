@@ -1,0 +1,61 @@
+{{!-- SR6-RU: исправленный read-only лист заклинания.
+     В системе shadowrun6-eden (4.0.11) оригинал обращается к несуществующим полям
+     system.system.range/type/duration/drain, поэтому таблица пустая. Здесь пути
+     взяты из редактируемого листа системы: item.system.* --}}
+<form class="flexcol {{cssClass}}" autocomplete="off" style="padding-right: 100px">
+    <h2>{{item.name}}</h2>
+
+    <table class="vehicle-stats-table" style="width: 20em">
+        <thead>
+        <tr>
+            <th style="text-align:center">{{ localize 'shadowrun6.spell.range' }}</th>
+            <th>{{ localize 'shadowrun6.spell.type' }}</th>
+            <th>{{ localize 'shadowrun6.spell.duration' }}</th>
+            <th>{{ localize 'shadowrun6.spell.drain' }}</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr style="text-align:center">
+            <td>{{localize (lookup config.spell_range item.system.range)}}</td>
+            <td>{{localize (lookup config.spell_type item.system.type)}}</td>
+            <td>{{localize (lookup config.spell_duration item.system.duration)}}</td>
+            <td>{{item.system.drain}}</td>
+        </tr>
+        </tbody>
+    </table>
+
+    <table class="vehicle-stats-table" style="width: 20em">
+        <thead>
+        <tr>
+            <th>{{ localize 'shadowrun6.spell.category' }}</th>
+            {{#if (eq item.system.category "combat")}}
+            <th>{{ localize 'shadowrun6.spell.combatSpellType' }}</th>
+            <th>{{ localize 'shadowrun6.spell.damage' }}</th>
+            {{else}}
+            <th>{{ localize 'shadowrun6.spell.isOpposed' }}</th>
+            {{#if (eq item.system.category "health")}}
+            <th>{{ localize 'shadowrun6.spell.withEssence' }}</th>
+            {{/if}}
+            {{/if}}
+        </tr>
+        </thead>
+        <tbody>
+        <tr style="text-align:center">
+            <td>{{localize (lookup config.spell_category item.system.category)}}</td>
+            {{#if (eq item.system.category "combat")}}
+            <td>{{localize (lookup config.combat_spell_type item.system.combatSpellType)}}</td>
+            <td>{{localize (lookup config.spell_damage item.system.damage)}}</td>
+            {{else}}
+            <td>{{#if item.system.isOpposed}}Да{{else}}Нет{{/if}}</td>
+            {{#if (eq item.system.category "health")}}
+            <td>{{#if item.system.withEssence}}Да{{else}}Нет{{/if}}</td>
+            {{/if}}
+            {{/if}}
+        </tr>
+        </tbody>
+    </table>
+
+    <div class="data-desc" id="data-desc">
+        {{#if item.enriched.description}}{{{item.enriched.description}}}{{else}}{{{item.system.description}}}{{/if}}
+    </div>
+</form>

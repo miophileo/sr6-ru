@@ -2,7 +2,7 @@
   "id": "sr6-ru",
   "title": "SR6 — Русские компендиумы (RU)",
   "description": "Компендиумы Shadowrun 6 на русском (перевод Core Rulebook) для системы shadowrun6-eden: качества и недостатки, заклинания.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "compatibility": {
     "minimum": "13",
     "verified": "14"
@@ -14,7 +14,7 @@
   ],
   "url": "https://github.com/miophileo/sr6-ru",
   "manifest": "https://raw.githubusercontent.com/miophileo/sr6-ru/main/module.json",
-  "download": "https://github.com/miophileo/sr6-ru/releases/download/v0.2.0/sr6-ru.zip",
+  "download": "https://github.com/miophileo/sr6-ru/releases/download/v0.3.0/sr6-ru.zip",
   "packs": [
     {
       "name": "qualities-ru",
@@ -31,5 +31,8 @@
       "system": "shadowrun6-eden"
     }
   ],
-  "flags": {}
+  "flags": {},
+  "esmodules": [
+    "scripts/sr6-ru.js"
+  ]
 }
