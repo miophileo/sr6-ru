@@ -2,7 +2,7 @@
   "id": "sr6-ru",
   "title": "SR6 — Русские компендиумы (RU)",
   "description": "Компендиумы Shadowrun 6 на русском (перевод Core Rulebook) для системы shadowrun6-eden: качества и недостатки, заклинания.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "compatibility": {
     "minimum": "13",
     "verified": "14"
