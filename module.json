@@ -2,7 +2,7 @@
   "id": "sr6-qualities-ru",
   "title": "SR6 — Качества и недостатки (RU)",
   "description": "Компендиум качеств и недостатков SR6 (русский перевод Core Rulebook) для системы shadowrun6-eden",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "compatibility": {
     "minimum": "13",
     "verified": "14"
@@ -14,13 +14,14 @@
   ],
   "url": "https://github.com/miophileo/sr6-qualities-ru",
   "manifest": "https://raw.githubusercontent.com/miophileo/sr6-qualities-ru/main/module.json",
-  "download": "https://github.com/miophileo/sr6-qualities-ru/releases/download/v0.1.0/sr6-qualities-ru.zip",
+  "download": "https://github.com/miophileo/sr6-qualities-ru/releases/download/v0.1.1/sr6-qualities-ru.zip",
   "packs": [
     {
       "name": "qualities-ru",
       "label": "Качества и недостатки (RU)",
       "type": "Item",
-      "path": "packs/qualities-ru"
+      "path": "packs/qualities-ru",
+      "system": "shadowrun6-eden"
     }
   ],
   "flags": {}
