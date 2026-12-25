@@ -12,9 +12,9 @@
       "name": "Веда (Ouroboros)"
     }
   ],
-  "url": "https://github.com/OWNER/sr6-qualities-ru",
-  "manifest": "https://raw.githubusercontent.com/OWNER/sr6-qualities-ru/main/module.json",
-  "download": "https://github.com/OWNER/sr6-qualities-ru/releases/download/v0.1.0/sr6-qualities-ru.zip",
+  "url": "https://github.com/miophileo/sr6-qualities-ru",
+  "manifest": "https://raw.githubusercontent.com/miophileo/sr6-qualities-ru/main/module.json",
+  "download": "https://github.com/miophileo/sr6-qualities-ru/releases/download/v0.1.0/sr6-qualities-ru.zip",
   "packs": [
     {
       "name": "qualities-ru",

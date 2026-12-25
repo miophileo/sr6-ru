@@ -8,10 +8,10 @@
 В Foundry: **Setup → Add-on Modules → Install Module**, в поле **Manifest URL** вставить:
 
 ```
-https://raw.githubusercontent.com/OWNER/sr6-qualities-ru/main/module.json
+https://raw.githubusercontent.com/miophileo/sr6-qualities-ru/main/module.json
 ```
 
-(или ссылку на релизный `module.json` — `https://github.com/OWNER/sr6-qualities-ru/releases/latest/download/module.json`)
+(или ссылку на релизный `module.json` — `https://github.com/miophileo/sr6-qualities-ru/releases/latest/download/module.json`)
 
 Нажмите Install. После установки включите модуль в **Manage Modules** (для мира на системе shadowrun6-eden).
 Ссылка на администратора сервера: именно владелец Setup ставит модуль — просто передайте ему эту инструкцию.
