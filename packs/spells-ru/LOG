@@ -1,5 +1,5 @@
-2026/12/25-13:34:43.201 9f64 Recovering log #3
-2026/12/25-13:34:43.202 9f64 Level-0 table #5: started
-2026/12/25-13:34:43.204 9f64 Level-0 table #5: 40232 bytes OK
-2026/12/25-13:34:43.207 9f64 Delete type=0 #3
-2026/12/25-13:34:43.208 9f64 Delete type=3 #2
+2026/12/27-17:29:37.450 68a4 Recovering log #3
+2026/12/27-17:29:37.451 68a4 Level-0 table #5: started
+2026/12/27-17:29:37.453 68a4 Level-0 table #5: 40096 bytes OK
+2026/12/27-17:29:37.457 68a4 Delete type=0 #3
+2026/12/27-17:29:37.457 68a4 Delete type=3 #2
