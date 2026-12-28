@@ -141,3 +141,35 @@ body.theme-dark .sr6-ru-focus-hint-row td.sr6-ru-focus-hint {
   color: #9be6a8;
   background: rgba(40, 120, 60, 0.30);
 }
+
+/* ---------- Таблицы в журналах («Справочник правил (RU)») ---------- */
+/* Система shadowrun6-eden красит все <th> в фиолетовый на светло-сером фоне
+   (--tablehead-background), а Foundry полосит строки серым. В журналах это
+   выглядит чужеродно, особенно в тёмной теме — выравниваем под тему. */
+
+.journal-page-content table {
+  border-collapse: collapse;
+  background: transparent;
+}
+
+.journal-page-content table th {
+  color: inherit;
+  background-color: rgba(128, 128, 128, 0.22);
+  text-shadow: none;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+}
+
+.journal-page-content table td {
+  color: inherit;
+  background-color: transparent;
+  border: 1px solid rgba(128, 128, 128, 0.3);
+  vertical-align: top;
+}
+
+.journal-page-content table tbody tr {
+  background-color: transparent;
+}
+
+.journal-page-content table tbody tr:nth-child(even) {
+  background-color: rgba(128, 128, 128, 0.07);
+}
