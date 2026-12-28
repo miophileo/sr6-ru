@@ -159,6 +159,10 @@ body.theme-dark .sr6-ru-focus-hint-row td.sr6-ru-focus-hint {
   border: 1px solid rgba(128, 128, 128, 0.35);
 }
 
+.journal-page-content table thead {
+  background-color: transparent;
+}
+
 .journal-page-content table td {
   color: inherit;
   background-color: transparent;
@@ -167,6 +171,10 @@ body.theme-dark .sr6-ru-focus-hint-row td.sr6-ru-focus-hint {
 }
 
 .journal-page-content table tbody tr {
+  background-color: transparent;
+}
+
+.journal-page-content table tbody tr:nth-child(odd) {
   background-color: transparent;
 }
 
