@@ -126,22 +126,6 @@ body.theme-dark .sr6-ru-drain-note {
   opacity: 0.85;
 }
 
-/* ---------- Строка-подсказка в диалоге броска ---------- */
-
-.sr6-ru-focus-hint-row td.sr6-ru-focus-hint {
-  padding: 3px 6px;
-  font-size: 11px;
-  color: #1a5c2a;
-  background: rgba(60, 170, 90, 0.14);
-  border-top: 1px solid rgba(60, 170, 90, 0.35);
-}
-
-.dark .sr6-ru-focus-hint-row td.sr6-ru-focus-hint,
-body.theme-dark .sr6-ru-focus-hint-row td.sr6-ru-focus-hint {
-  color: #9be6a8;
-  background: rgba(40, 120, 60, 0.30);
-}
-
 /* ---------- Таблицы в журналах («Справочник правил (RU)») ---------- */
 /* Система shadowrun6-eden красит все <th> в фиолетовый на светло-сером фоне
    (--tablehead-background), а Foundry полосит строки серым. В журналах это

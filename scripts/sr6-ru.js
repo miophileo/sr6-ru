@@ -480,17 +480,10 @@ function applyFocusBonusToDialog(dialog, html) {
         console.warn("SR6-RU | не удалось пересчитать пул после добавления фокуса", err);
     }
 
-    const tr = input.closest("tr");
-    if (tr?.parentNode) {
-        const hint = document.createElement("tr");
-        hint.className = "sr6-ru-focus-hint-row";
-        const td = document.createElement("td");
-        td.colSpan = 6;
-        td.className = "sr6-ru-focus-hint";
-        td.textContent = `Фокус: +${total} (${names.join(", ")}) — добавлено в «Модификатор», можно поправить`;
-        hint.appendChild(td);
-        tr.parentNode.insertBefore(hint, tr.nextSibling);
-    }
+    // Подсказка — во всплывающем тексте поля «Модификатор» (title), без отдельной
+    // строки в таблице диалога: та ломала вёрстку и выглядела чужеродно.
+    const hintText = `Фокус: +${total} (${names.join(", ")}) — добавлено в «Модификатор», можно поправить`;
+    input.title = input.title ? `${input.title}\n${hintText}` : hintText;
 }
 
 async function patchRollDialog() {
