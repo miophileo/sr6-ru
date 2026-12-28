@@ -1,8 +1,8 @@
 {
   "id": "sr6-ru",
   "title": "SR6 — Русские компендиумы (RU)",
-  "description": "Русские компендиумы Shadowrun 6 (перевод Core Rulebook) для системы shadowrun6-eden: качества и недостатки (64), заклинания (73), снаряжение (532), духи (6), метамагия (9), духи-наставники (16), спрайты (5), способности спрайтов (11), существа (18), способности существ (41).",
-  "version": "1.0.2",
+  "description": "Русские компендиумы Shadowrun 6 (перевод Core Rulebook) для системы shadowrun6-eden: качества и недостатки (64), заклинания (73), снаряжение (532), духи (6), метамагия (9), духи-наставники (16), спрайты (5), способности спрайтов (11), существа (18), способности существ (41); архетипы персонажей (10); справочник правил (11 частей и приложения, 134 страницы журнала).",
+  "version": "1.1.0",
   "compatibility": {
     "minimum": "13",
     "verified": "14"
@@ -84,6 +84,20 @@
       "label": "Способности существ (RU)",
       "type": "Item",
       "path": "packs/critterpowers-ru",
+      "system": "shadowrun6-eden"
+    },
+    {
+      "name": "archetypes-ru",
+      "label": "Архетипы (RU)",
+      "type": "Actor",
+      "path": "packs/archetypes-ru",
+      "system": "shadowrun6-eden"
+    },
+    {
+      "name": "rules-ru",
+      "label": "Справочник правил (RU)",
+      "type": "JournalEntry",
+      "path": "packs/rules-ru",
       "system": "shadowrun6-eden"
     }
   ],
