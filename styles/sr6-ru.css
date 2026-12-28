@@ -237,3 +237,22 @@ body.theme-dark .sr6-ru-drain-note {
   text-shadow: none;
   border: 1px solid rgba(128, 128, 128, 0.35);
 }
+
+/* ---------- Лист предмета: шапка с HUD не сжимается ---------- */
+/* В Foundry v13+ окно листа предмета ограничено по высоте, а шапка листа
+   (.item-sheet-header) — flex-элемент колонки формы: она сжималась до своего
+   min-height (92px), и её содержимое (HUD: монитор матрицы, беспроводное
+   подключение, боезапас, сетевой экран) вылезало поверх таблиц «Урон» /
+   «Навык». Не даём шапке сжиматься, а прокрутку отдаём телу листа. */
+.shadowrun6.sheet.item .item-sheet-header {
+  flex: 0 0 auto;
+  min-height: 92px;
+  height: auto;
+  overflow: visible;
+}
+
+.shadowrun6.sheet.item .sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
