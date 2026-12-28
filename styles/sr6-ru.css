@@ -147,37 +147,37 @@ body.theme-dark .sr6-ru-focus-hint-row td.sr6-ru-focus-hint {
    (--tablehead-background), а Foundry полосит строки серым. В журналах это
    выглядит чужеродно, особенно в тёмной теме — выравниваем под тему. */
 
-.journal-page-content table {
+:is(.journal-page-content, .journal-entry-pages) table {
   border-collapse: collapse;
   background: transparent;
 }
 
-.journal-page-content table th {
+:is(.journal-page-content, .journal-entry-pages) table th {
   color: inherit;
   background-color: rgba(128, 128, 128, 0.22);
   text-shadow: none;
   border: 1px solid rgba(128, 128, 128, 0.35);
 }
 
-.journal-page-content table thead {
+:is(.journal-page-content, .journal-entry-pages) table thead {
   background-color: transparent;
 }
 
-.journal-page-content table td {
+:is(.journal-page-content, .journal-entry-pages) table td {
   color: inherit;
   background-color: transparent;
   border: 1px solid rgba(128, 128, 128, 0.3);
   vertical-align: top;
 }
 
-.journal-page-content table tbody tr {
+:is(.journal-page-content, .journal-entry-pages) table tbody tr {
   background-color: transparent;
 }
 
-.journal-page-content table tbody tr:nth-child(odd) {
+:is(.journal-page-content, .journal-entry-pages) table tbody tr:nth-child(odd) {
   background-color: transparent;
 }
 
-.journal-page-content table tbody tr:nth-child(even) {
+:is(.journal-page-content, .journal-entry-pages) table tbody tr:nth-child(even) {
   background-color: rgba(128, 128, 128, 0.07);
 }
