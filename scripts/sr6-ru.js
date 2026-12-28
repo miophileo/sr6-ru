@@ -1,14 +1,124 @@
 /**
- * SR6 — Русские компендиумы (RU)
+ * SR6 — Русские компендиумы (RU) — модуль для Foundry VTT
  *
- * Исправление read-only листа заклинания system shadowrun6-eden.
- * В системе (4.0.11) шаблон templates/item/shadowrun6-spell-sheet-ro.html
- * обращается к несуществующим полям system.system.range/type/duration/drain,
- * из-за чего при открытии заклинания из компендиума (без переноса на лист
- * персонажа) таблица показывается пустой. Модуль подменяет этот шаблон своим,
- * где пути взяты из редактируемого листа системы (item.system.*).
+ * Модуль делает две вещи:
+ *  1. Подменяет read-only шаблон листа заклинания системы shadowrun6-eden
+ *     (в системе 4.0.11 он ссылается на несуществующие пути полей и потому пуст
+ *     при открытии заклинания из компендиума без переноса на лист персонажа).
+ *  2. Небольшие ручные помощники для системы shadowrun6-eden (каждый можно
+ *     отключить в Настройках модулей → «SR6 — Русские компендиумы (RU)»):
+ *     - учёт урона от истощения на листе персонажа игрока (поля «из них от
+ *       истощения» у счётчиков Оглушения и Физического + подсветка ячеек);
+ *     - автобонус активных фокусов в диалоге броска (рейтинг фокуса
+ *       прибавляется в поле «Модификатор», его видно и можно поправить);
+ *     - качество «Сосредоточенность N» снимает штраф −2 за N поддерживаемых
+ *       заклинаний/сложных форм.
  */
-Hooks.once("ready", async () => {
+
+const MODULE_ID = "sr6-ru";
+const FLAG_DRAIN = "drain";
+const FLAG_FOCUS_ACTIVE = "focusActive";
+const FLAG_FOCUS_CONFIG = "focusConfig";
+
+const MAGIC_SKILLS = new Set(["sorcery", "conjuring", "enchanting", "astral"]);
+
+const SPELL_CATEGORY_LABELS = {
+    combat: "Боевые",
+    illusion: "Иллюзии",
+    health: "Здоровье (исцеление)",
+    detection: "Обнаружение",
+    manipulation: "Управление"
+};
+
+/* ------------------------------------------------------------------ */
+/* Настройки модуля                                                    */
+/* ------------------------------------------------------------------ */
+
+function settingOn(key) {
+    try {
+        return game.settings.get(MODULE_ID, key) !== false;
+    } catch (err) {
+        return true;
+    }
+}
+
+function refreshPlayerSheets() {
+    try {
+        for (const win of Object.values(ui.windows ?? {})) {
+            const actor = win?.actor ?? win?.document;
+            if (actor?.type === "Player" && win?.constructor?.name === "Shadowrun6ActorSheetPC") {
+                win.render(false);
+            }
+        }
+    } catch (err) {
+        console.warn("SR6-RU | не удалось обновить листы персонажей", err);
+    }
+}
+
+Hooks.once("init", () => {
+    game.settings.register(MODULE_ID, "drainTracking", {
+        name: "Учёт урона от истощения на листе персонажа",
+        hint: "На листе персонажа игрока добавляет поля «из них от истощения» рядом со счётчиками Оглушения и Физического и подсвечивает оранжевым ячейки, пришедшие от истощения (магия, аптечка и первая помощь их не снимают).",
+        scope: "world",
+        config: true,
+        type: Boolean,
+        default: true,
+        onChange: () => refreshPlayerSheets()
+    });
+
+    game.settings.register(MODULE_ID, "focusAuto", {
+        name: "Автобонус фокусов в диалоге броска",
+        hint: "Рейтинг активного фокуса прибавляется в поле «Модификатор» диалога броска заклинаний и магических навыков (видно в диалоге, можно поправить). Цели фокуса задаются на его листе или распознаются по названию/описанию.",
+        scope: "world",
+        config: true,
+        type: Boolean,
+        default: true
+    });
+
+    game.settings.register(MODULE_ID, "focusedConcentration", {
+        name: "Учитывать качество «Сосредоточенность»",
+        hint: "Качество «Сосредоточенность N» на листе персонажа снимает штраф −2 кубика за N поддерживаемых заклинаний или сложных форм.",
+        scope: "world",
+        config: true,
+        type: Boolean,
+        default: true
+    });
+});
+
+/* ------------------------------------------------------------------ */
+/* Общие помощники                                                     */
+/* ------------------------------------------------------------------ */
+
+function normText(value) {
+    return String(value ?? "")
+        .toLowerCase()
+        .replace(/ё/g, "е")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
+function clampInt(value, min, max) {
+    let n = parseInt(value, 10);
+    if (!Number.isFinite(n)) n = min;
+    if (n < min) n = min;
+    if (max !== undefined && n > max) n = max;
+    return n;
+}
+
+function elementOf(html) {
+    if (!html) return null;
+    if (html.jquery) return html[0] ?? null;
+    if (html instanceof Element) return html;
+    if (typeof html.querySelector === "function") return html;
+    return html[0] ?? null;
+}
+
+/* ------------------------------------------------------------------ */
+/* 1. Подмена read-only шаблона заклинания                             */
+/* ------------------------------------------------------------------ */
+
+async function patchSpellTemplate() {
     const systemPath = "systems/shadowrun6-eden/templates/item/shadowrun6-spell-sheet-ro.html";
     const modulePath = "modules/sr6-ru/templates/item/shadowrun6-spell-sheet-ro.html";
     try {
@@ -21,5 +131,519 @@ Hooks.once("ready", async () => {
         console.log("SR6-RU | read-only шаблон заклинания подменён");
     } catch (err) {
         console.error("SR6-RU | не удалось подменить шаблон заклинания", err);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* 2. «Сосредоточенность»: патч getSustainedModifier                  */
+/* ------------------------------------------------------------------ */
+
+function focusedConcentrationLevel(actor) {
+    let total = 0;
+    const items = actor?.items;
+    if (!items || typeof items[Symbol.iterator] !== "function") return 0;
+    for (const item of items) {
+        if (item?.type !== "quality") continue;
+        const name = normText(item.name);
+        if (!/сосредоточенност|focused concentration/.test(name)) continue;
+        let level = Number(item.system?.level);
+        if (!Number.isFinite(level) || level <= 0) {
+            const m = name.match(/(\d+)/);
+            level = m ? parseInt(m[1], 10) : 1;
+        }
+        if (level > 0) total += level;
+    }
+    return total;
+}
+
+function patchActorSustainedModifier() {
+    const cls = CONFIG.Actor?.documentClass;
+    if (!cls?.prototype || cls.prototype.__sr6ruSustainPatched) return;
+    const orig = cls.prototype.getSustainedModifier;
+    if (typeof orig !== "function") {
+        console.warn("SR6-RU | getSustainedModifier не найден у актора системы");
+        return;
+    }
+    cls.prototype.getSustainedModifier = function (...args) {
+        const base = orig.apply(this, args);
+        if (!settingOn("focusedConcentration")) return base;
+        try {
+            const level = focusedConcentrationLevel(this);
+            if (!level) return base;
+            return Math.max(0, base - level * 2);
+        } catch (err) {
+            console.warn("SR6-RU | ошибка при расчёте «Сосредоточенности»", err);
+            return base;
+        }
+    };
+    Object.defineProperty(cls.prototype, "__sr6ruSustainPatched", { value: true });
+    console.log("SR6-RU | качество «Сосредоточенность» учитывается");
+}
+
+/* ------------------------------------------------------------------ */
+/* 3. Учёт урона от истощения на листе игрока                          */
+/* ------------------------------------------------------------------ */
+
+function monitorInfo(actor, key) {
+    const m = key === "stun" ? actor?.system?.stun : actor?.system?.physical;
+    const dmg = Math.max(0, parseInt(m?.dmg ?? 0, 10) || 0);
+    const max = Math.max(dmg, parseInt(m?.max ?? m?.value ?? 0, 10) || 0);
+    return { dmg, max };
+}
+
+function getDrainFlags(actor) {
+    const raw = actor.getFlag?.(MODULE_ID, FLAG_DRAIN) ?? {};
+    return {
+        stun: Math.max(0, parseInt(raw.stun ?? 0, 10) || 0),
+        phys: Math.max(0, parseInt(raw.phys ?? 0, 10) || 0)
+    };
+}
+
+function buildDrainPanel() {
+    const panel = document.createElement("div");
+    panel.className = "sr6-ru-drain";
+    panel.innerHTML = `
+        <div class="sr6-ru-drain-row">
+            <span class="sr6-ru-drain-label">Оглушение <span class="sr6-ru-drain-count" data-monitor-count="stun"></span>: от истощения</span>
+            <input type="number" class="sr6-ru-drain-input" data-monitor="stun" min="0" step="1" value="0"
+                   title="Сколько ячеек оглушения получено от истощения (магия, аптечка и первая помощь их не снимают)">
+        </div>
+        <div class="sr6-ru-drain-row">
+            <span class="sr6-ru-drain-label">Физический <span class="sr6-ru-drain-count" data-monitor-count="phys"></span>: от истощения</span>
+            <input type="number" class="sr6-ru-drain-input" data-monitor="phys" min="0" step="1" value="0"
+                   title="Сколько ячеек физического урона получено от истощения (переполнение счётчика оглушения)">
+        </div>
+        <div class="sr6-ru-drain-note">оранжевые ячейки — урон от истощения</div>`;
+    return panel;
+}
+
+function paintDrainBoxes(root, actor, flags) {
+    const stun = monitorInfo(actor, "stun");
+    const phys = monitorInfo(actor, "phys");
+    const paint = (selector, count) => {
+        const box = root.querySelector(selector);
+        if (!box) return;
+        const children = box.children;
+        for (let i = 0; i < children.length; i++) {
+            children[i].classList.toggle("sr6-ru-drain-box", i < count);
+        }
+    };
+    paint("#barStunBoxes", Math.min(flags.stun, stun.dmg));
+    paint("#barPhyBoxes", Math.min(flags.phys, phys.dmg));
+}
+
+function watchDrainBoxes(root, actor) {
+    for (const selector of ["#barStunBoxes", "#barPhyBoxes"]) {
+        const box = root.querySelector(selector);
+        if (!box || box.__sr6ruDrainObserver) continue;
+        try {
+            const observer = new MutationObserver(() => {
+                try {
+                    const panel = root.querySelector(".sr6-ru-drain");
+                    if (!panel) return;
+                    paintDrainBoxes(root, actor, getDrainFlags(actor));
+                } catch (err) { /* лист мог закрыться */ }
+            });
+            observer.observe(box, { childList: true });
+            box.__sr6ruDrainObserver = observer;
+        } catch (err) {
+            console.warn("SR6-RU | не удалось следить за ячейками счётчика", err);
+        }
+    }
+}
+
+function syncDrainPanel(actor, root, panel) {
+    const flags = getDrainFlags(actor);
+    const stun = monitorInfo(actor, "stun");
+    const phys = monitorInfo(actor, "phys");
+
+    // если урон вылечили ниже отметки об истощении — подрезаем сохранённое значение,
+    // иначе при следующем росте урона старое число «всплыло» бы снова
+    const clamped = { stun: Math.min(flags.stun, stun.dmg), phys: Math.min(flags.phys, phys.dmg) };
+    if (clamped.stun !== flags.stun || clamped.phys !== flags.phys) {
+        actor.setFlag(MODULE_ID, FLAG_DRAIN, clamped).catch(err => console.warn("SR6-RU | не удалось сохранить урон от истощения", err));
+    }
+
+    for (const [key, info, value] of [["stun", stun, clamped.stun], ["phys", phys, clamped.phys]]) {
+        const input = panel.querySelector(`.sr6-ru-drain-input[data-monitor="${key}"]`);
+        if (input) {
+            input.max = String(info.dmg);
+            input.value = String(value);
+        }
+        const count = panel.querySelector(`[data-monitor-count="${key}"]`);
+        if (count) count.textContent = `${info.dmg}/${info.max}`;
+    }
+    paintDrainBoxes(root, actor, clamped);
+}
+
+function bindDrainPanel(actor, root, panel) {
+    for (const input of panel.querySelectorAll(".sr6-ru-drain-input")) {
+        input.addEventListener("change", async () => {
+            try {
+                const stun = monitorInfo(actor, "stun");
+                const phys = monitorInfo(actor, "phys");
+                const stunInput = panel.querySelector('.sr6-ru-drain-input[data-monitor="stun"]');
+                const physInput = panel.querySelector('.sr6-ru-drain-input[data-monitor="phys"]');
+                const next = {
+                    stun: clampInt(stunInput?.value, 0, stun.dmg),
+                    phys: clampInt(physInput?.value, 0, phys.dmg)
+                };
+                if (stunInput) stunInput.value = String(next.stun);
+                if (physInput) physInput.value = String(next.phys);
+                await actor.setFlag(MODULE_ID, FLAG_DRAIN, next);
+                paintDrainBoxes(root, actor, next);
+            } catch (err) {
+                console.warn("SR6-RU | не удалось сохранить урон от истощения", err);
+            }
+        });
+    }
+}
+
+function installDrainPanel(app, html) {
+    try {
+        if (!settingOn("drainTracking")) return;
+        const actor = app?.actor ?? app?.document ?? app?.object;
+        if (!actor || actor.type !== "Player") return;
+        const root = elementOf(html);
+        if (!root) return;
+        const table = root.querySelector("table.monitors");
+        if (!table) return;
+
+        let panel = root.querySelector(".sr6-ru-drain");
+        if (!panel) {
+            panel = buildDrainPanel();
+            // ставим панель под строкой счётчиков (после flex-строки «счётчики + преимущество + ньюены»),
+            // чтобы она не сжимала таблицу на узких окнах
+            const host = table.parentElement ?? table;
+            host.insertAdjacentElement("afterend", panel);
+            bindDrainPanel(actor, root, panel);
+        }
+        syncDrainPanel(actor, root, panel);
+        watchDrainBoxes(root, actor);
+    } catch (err) {
+        console.warn("SR6-RU | не удалось добавить панель истощения", err);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* 4. Автобонус фокусов                                                 */
+/* ------------------------------------------------------------------ */
+
+function spellNamesMatch(a, b) {
+    const x = normText(a).replace(/\s+/g, " ").trim();
+    const y = normText(b).replace(/\s+/g, " ").trim();
+    if (!x || !y) return false;
+    if (x === y || x.includes(y) || y.includes(x)) return true;
+    // «Исцелению» (дательный падеж из описания) ↔ «Исцеление»
+    const n = Math.min(x.length, y.length) - 2;
+    return n >= 4 && x.slice(0, n) === y.slice(0, n);
+}
+
+function categoryFromText(text) {
+    const t = normText(text);
+    if (/боев|combat/.test(t)) return "combat";
+    if (/иллюз|illusion/.test(t)) return "illusion";
+    if (/здоров|исцел|health/.test(t)) return "health";
+    if (/обнаруж|detection/.test(t)) return "detection";
+    if (/управлен|manipulat/.test(t)) return "manipulation";
+    return null;
+}
+
+function inferFocusTarget(item) {
+    const name = normText(item.name);
+    const desc = normText(item.system?.description);
+    const both = `${name} ${desc}`;
+
+    if (/фокус силы|power focus|фокус мощи/.test(both)) return { kind: "magic" };
+    if (/фокус духа|spirit focus/.test(both)) return { kind: "conjuring" };
+    if (/заклинательный источник|spell focus|spellcasting focus/.test(both)) {
+        // конкретное заклинание в кавычках в описании: «Исцеление» / «Исцелению»
+        const m = desc.match(/[«"]([^»"]+)[»"]/);
+        if (m && m[1]) return { kind: "spell", spell: m[1] };
+        const paren = String(item.name ?? "").match(/\(([^)]+)\)/);
+        const cat = categoryFromText(paren?.[1] ?? "") || categoryFromText(desc);
+        if (cat) return { kind: "category", category: cat };
+        return { kind: "none" };
+    }
+    const cat = categoryFromText(desc);
+    if (cat) return { kind: "category", category: cat };
+    return { kind: "none" };
+}
+
+function resolveFocusTarget(item) {
+    const cfg = item.getFlag?.(MODULE_ID, FLAG_FOCUS_CONFIG) ?? {};
+    let kind = cfg.kind || "auto";
+    if (kind === "auto") {
+        const inferred = inferFocusTarget(item);
+        return { ...inferred, auto: true };
+    }
+    if (kind === "none") return { kind: "none" };
+    if (kind === "category") {
+        return { kind, category: cfg.category || inferFocusTarget(item).category || null };
+    }
+    if (kind === "spell") {
+        return { kind, spell: cfg.spell || inferFocusTarget(item).spell || "" };
+    }
+    return { kind };
+}
+
+function isFocusActive(item) {
+    const flag = item.getFlag?.(MODULE_ID, FLAG_FOCUS_ACTIVE);
+    return flag !== false; // по умолчанию фокус активен
+}
+
+function computeFocusBonus(actor, prepared) {
+    if (!actor || !prepared) return { total: 0, names: [] };
+    const rollType = prepared.rollType;
+    let spellName = null;
+    let spellCategory = null;
+    let skillId = null;
+
+    if (rollType === "spell" || rollType === "ritual") {
+        spellName = prepared.item?.name ?? prepared.spellName ?? null;
+        spellCategory = prepared.spell?.category
+            ?? prepared.item?.system?.category
+            ?? (typeof prepared.spell === "string" ? null : prepared.spell?.category ?? null);
+        skillId = "sorcery";
+    } else if (rollType === "skill") {
+        skillId = prepared.skillId ?? null;
+    } else {
+        return { total: 0, names: [] };
+    }
+    if (!spellName && rollType !== "skill") spellName = null;
+
+    let total = 0;
+    const names = [];
+    const items = actor.items;
+    if (!items || typeof items[Symbol.iterator] !== "function") return { total: 0, names: [] };
+
+    for (const item of items) {
+        if (item?.type !== "focus" || !isFocusActive(item)) continue;
+        const rating = Number(item.system?.rating) || 0;
+        if (rating <= 0) continue;
+        const target = resolveFocusTarget(item);
+        let match = false;
+        switch (target.kind) {
+            case "category":
+                match = (rollType === "spell" || rollType === "ritual")
+                    && !!spellCategory && target.category === spellCategory;
+                break;
+            case "spell":
+                match = (rollType === "spell" || rollType === "ritual")
+                    && spellNamesMatch(target.spell, spellName);
+                break;
+            case "magic":
+                match = rollType === "spell" || rollType === "ritual"
+                    || (rollType === "skill" && MAGIC_SKILLS.has(skillId));
+                break;
+            case "conjuring":
+                match = rollType === "skill" && skillId === "conjuring";
+                break;
+            default:
+                match = false;
+        }
+        if (match) {
+            total += rating;
+            names.push(`${item.name} +${rating}`);
+        }
+    }
+    return { total, names };
+}
+
+function applyFocusBonusToDialog(dialog, html) {
+    if (!settingOn("focusAuto")) return;
+    if (!dialog || dialog._sr6ruFocusApplied) return;
+    const actor = dialog.actor ?? dialog.options?.actor;
+    const prepared = dialog.prepared ?? dialog.options?.prepared;
+    if (!actor || !prepared) return;
+
+    const { total, names } = computeFocusBonus(actor, prepared);
+    if (!total) return;
+
+    const root = elementOf(html);
+    if (!root || typeof root.querySelector !== "function") return;
+    const input = root.querySelector('#modifier, input[name="modifier"]');
+    if (!input) {
+        console.warn("SR6-RU | поле «Модификатор» не найдено, бонус фокуса не применён");
+        return;
+    }
+
+    const cur = parseInt(input.value, 10) || 0;
+    const next = cur + total;
+    input.value = String(next);
+    dialog.modifier = next;
+    dialog._sr6ruFocusApplied = true;
+
+    try {
+        if (typeof dialog._updateDicePool === "function") dialog._updateDicePool();
+    } catch (err) {
+        console.warn("SR6-RU | не удалось пересчитать пул после добавления фокуса", err);
+    }
+
+    const tr = input.closest("tr");
+    if (tr?.parentNode) {
+        const hint = document.createElement("tr");
+        hint.className = "sr6-ru-focus-hint-row";
+        const td = document.createElement("td");
+        td.colSpan = 6;
+        td.className = "sr6-ru-focus-hint";
+        td.textContent = `Фокус: +${total} (${names.join(", ")}) — добавлено в «Модификатор», можно поправить`;
+        hint.appendChild(td);
+        tr.parentNode.insertBefore(hint, tr.nextSibling);
+    }
+}
+
+async function patchRollDialog() {
+    try {
+        const mod = await import("/systems/shadowrun6-eden/module/applications/RollDialog.js");
+        const RollDialog = mod?.RollDialog;
+        if (!RollDialog?.prototype) {
+            console.warn("SR6-RU | класс RollDialog системы не найден");
+            return;
+        }
+        if (RollDialog.prototype.__sr6ruPatched) return;
+        const orig = RollDialog.prototype.activateListeners;
+        if (typeof orig !== "function") {
+            console.warn("SR6-RU | activateListeners не найден в RollDialog");
+            return;
+        }
+        RollDialog.prototype.activateListeners = function (html) {
+            const result = orig.call(this, html);
+            try {
+                applyFocusBonusToDialog(this, html);
+            } catch (err) {
+                console.warn("SR6-RU | ошибка автобонуса фокуса", err);
+            }
+            return result;
+        };
+        Object.defineProperty(RollDialog.prototype, "__sr6ruPatched", { value: true });
+        console.log("SR6-RU | автобонус фокуса в диалоге броска подключён");
+    } catch (err) {
+        console.warn("SR6-RU | не удалось подключить автобонус фокуса", err);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* 5. Настройка цели фокуса на листе предмета                          */
+/* ------------------------------------------------------------------ */
+
+function buildFocusConfig(item) {
+    const cfg = item.getFlag?.(MODULE_ID, FLAG_FOCUS_CONFIG) ?? {};
+    const kind = cfg.kind || "auto";
+    const active = isFocusActive(item);
+    const inferred = inferFocusTarget(item);
+    const category = cfg.category || inferred.category || "combat";
+    const spell = cfg.spell || inferred.spell || "";
+
+    const box = document.createElement("div");
+    box.className = "sr6-ru-focus-config";
+    const catOptions = Object.entries(SPELL_CATEGORY_LABELS)
+        .map(([value, label]) => `<option value="${value}"${value === category ? " selected" : ""}>${label}</option>`)
+        .join("");
+    box.innerHTML = `
+        <h3>Модуль sr6-ru — бонус фокуса</h3>
+        <label class="sr6-ru-focus-line">
+            <input type="checkbox" class="sr6-ru-focus-active"${active ? " checked" : ""}>
+            Активен (рейтинг фокуса прибавляется в бросках)
+        </label>
+        <div class="form-group">
+            <label>Применяется к</label>
+            <select class="sr6-ru-focus-kind">
+                <option value="auto">Авто (по названию и описанию)</option>
+                <option value="category">Категория заклинаний</option>
+                <option value="spell">Конкретное заклинание</option>
+                <option value="magic">Все магические проверки (фокус силы)</option>
+                <option value="conjuring">Призыв и управление духами</option>
+                <option value="none">Не применять</option>
+            </select>
+        </div>
+        <div class="form-group sr6-ru-focus-cat-wrap">
+            <label>Категория</label>
+            <select class="sr6-ru-focus-cat">${catOptions}</select>
+        </div>
+        <div class="form-group sr6-ru-focus-spell-wrap">
+            <label>Название заклинания</label>
+            <input type="text" class="sr6-ru-focus-spell" value="${spell.replace(/"/g, "&quot;")}" placeholder="например, Исцеление">
+        </div>
+        <p class="sr6-ru-focus-note">При автозадаче «Заклинательный источник (…), Мощь N» получает категорию из скобок или описание; кавычки «…» в описании задают конкретное заклинание. Бонус идёт в поле «Модификатор» диалога броска. К сопротивлению истощению он пока не применяется автоматически.</p>`;
+    box.querySelector(".sr6-ru-focus-kind").value = kind;
+    return box;
+}
+
+function wireFocusConfig(item, box) {
+    const activeEl = box.querySelector(".sr6-ru-focus-active");
+    const kindEl = box.querySelector(".sr6-ru-focus-kind");
+    const catEl = box.querySelector(".sr6-ru-focus-cat");
+    const spellEl = box.querySelector(".sr6-ru-focus-spell");
+    const catWrap = box.querySelector(".sr6-ru-focus-cat-wrap");
+    const spellWrap = box.querySelector(".sr6-ru-focus-spell-wrap");
+
+    const refreshVisibility = () => {
+        const kind = kindEl.value;
+        if (catWrap) catWrap.style.display = kind === "category" ? "" : "none";
+        if (spellWrap) spellWrap.style.display = kind === "spell" ? "" : "none";
+    };
+    refreshVisibility();
+
+    const save = async () => {
+        try {
+            await item.setFlag(MODULE_ID, FLAG_FOCUS_ACTIVE, !!activeEl.checked);
+            await item.setFlag(MODULE_ID, FLAG_FOCUS_CONFIG, {
+                kind: kindEl.value,
+                category: catEl.value,
+                spell: spellEl.value.trim()
+            });
+        } catch (err) {
+            console.warn("SR6-RU | не удалось сохранить настройки фокуса", err);
+        }
+    };
+
+    activeEl.addEventListener("change", save);
+    kindEl.addEventListener("change", () => { refreshVisibility(); void save(); });
+    catEl.addEventListener("change", save);
+    spellEl.addEventListener("change", save);
+}
+
+function installFocusConfig(app, html) {
+    try {
+        const item = app?.item ?? app?.document ?? app?.object;
+        if (!item || item.type !== "focus") return;
+        if (app?.isEditable === false || item.isOwner === false) return;
+        const root = elementOf(html);
+        if (!root) return;
+        if (root.querySelector(".sr6-ru-focus-config")) return;
+        const section = root.querySelector(".sheet-body .section") ?? root.querySelector(".sheet-body");
+        if (!section) return;
+        const box = buildFocusConfig(item);
+        section.appendChild(box);
+        wireFocusConfig(item, box);
+    } catch (err) {
+        console.warn("SR6-RU | не удалось добавить настройки фокуса на лист предмета", err);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Подключение                                                          */
+/* ------------------------------------------------------------------ */
+
+Hooks.on("renderShadowrun6ActorSheetPC", (app, html, data) => {
+    installDrainPanel(app, html);
+});
+
+Hooks.on("renderSR6ItemSheet", (app, html, data) => {
+    installFocusConfig(app, html);
+});
+
+Hooks.once("ready", async () => {
+    await patchSpellTemplate();
+    try {
+        patchActorSustainedModifier();
+    } catch (err) {
+        console.warn("SR6-RU | не удалось включить учёт «Сосредоточенности»", err);
+    }
+    try {
+        await patchRollDialog();
+    } catch (err) {
+        console.warn("SR6-RU | не удалось включить автобонус фокуса", err);
     }
 });

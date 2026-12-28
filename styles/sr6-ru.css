@@ -1,0 +1,143 @@
+/* sr6-ru — дополнительные элементы модуля (панель истощения, подсветка ячеек, настройка фокуса) */
+
+/* ---------- Панель «урон от истощения» на листе игрока ---------- */
+
+.sr6-ru-drain {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-width: 450px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(255, 122, 0, 0.10);
+  border: 1px solid rgba(255, 122, 0, 0.45);
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.sr6-ru-drain-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  justify-content: space-between;
+  white-space: nowrap;
+}
+
+.sr6-ru-drain-label {
+  flex: 1 1 auto;
+}
+
+.sr6-ru-drain-count {
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+
+.sr6-ru-drain-input {
+  width: 2.8em;
+  height: 1.7em;
+  text-align: center;
+  padding: 0 2px;
+  border: 1px solid rgba(255, 122, 0, 0.7);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.85);
+  color: #1c1c1c;
+  font-weight: 600;
+}
+
+.sr6-ru-drain-input:focus {
+  outline: 2px solid #ff7a00;
+  outline-offset: 1px;
+}
+
+.sr6-ru-drain-note {
+  font-size: 10px;
+  opacity: 0.85;
+  color: #8a4a00;
+}
+
+/* ---------- Подсветка ячеек счётчика, пришедших от истощения ---------- */
+
+.monitors .monitor .monitorBox.sr6-ru-drain-box {
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(255, 122, 0, 0.85) 0,
+    rgba(255, 122, 0, 0.85) 3px,
+    rgba(255, 170, 60, 0.55) 3px,
+    rgba(255, 170, 60, 0.55) 6px
+  );
+  box-shadow: inset 0 0 0 1px rgba(170, 70, 0, 0.9);
+  border-radius: 2px;
+}
+
+/* Тёмная тема Foundry: панель чуть темнее, текст светлее */
+.dark .sr6-ru-drain,
+body.theme-dark .sr6-ru-drain {
+  background: rgba(60, 30, 0, 0.55);
+  border-color: rgba(255, 150, 40, 0.65);
+}
+
+.dark .sr6-ru-drain-note,
+body.theme-dark .sr6-ru-drain-note {
+  color: #ffc27a;
+}
+
+/* ---------- Блок настройки фокуса на листе предмета ---------- */
+
+.sr6-ru-focus-config {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-top: 1px solid rgba(128, 128, 128, 0.35);
+  font-size: 12px;
+}
+
+.sr6-ru-focus-config h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+
+.sr6-ru-focus-config .form-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+}
+
+.sr6-ru-focus-config .form-group label {
+  flex: 0 0 130px;
+}
+
+.sr6-ru-focus-config .form-group select,
+.sr6-ru-focus-config .form-group input[type="text"] {
+  flex: 1 1 auto;
+  height: 22px;
+}
+
+.sr6-ru-focus-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+}
+
+.sr6-ru-focus-note {
+  margin: 6px 0 0;
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+/* ---------- Строка-подсказка в диалоге броска ---------- */
+
+.sr6-ru-focus-hint-row td.sr6-ru-focus-hint {
+  padding: 3px 6px;
+  font-size: 11px;
+  color: #1a5c2a;
+  background: rgba(60, 170, 90, 0.14);
+  border-top: 1px solid rgba(60, 170, 90, 0.35);
+}
+
+.dark .sr6-ru-focus-hint-row td.sr6-ru-focus-hint,
+body.theme-dark .sr6-ru-focus-hint-row td.sr6-ru-focus-hint {
+  color: #9be6a8;
+  background: rgba(40, 120, 60, 0.30);
+}
