@@ -184,6 +184,17 @@ function patchActorSustainedModifier() {
 /* 3. Учёт урона от истощения на листе игрока                          */
 /* ------------------------------------------------------------------ */
 
+// какие листы раскрыты (кат открыт) в этой сессии браузера
+const DRAIN_UI_OPEN = new Set();
+
+function isGmUser() {
+    try {
+        return !!game?.user?.isGM;
+    } catch (err) {
+        return false;
+    }
+}
+
 function monitorInfo(actor, key) {
     const m = key === "stun" ? actor?.system?.stun : actor?.system?.physical;
     const dmg = Math.max(0, parseInt(m?.dmg ?? 0, 10) || 0);
@@ -193,27 +204,39 @@ function monitorInfo(actor, key) {
 
 function getDrainFlags(actor) {
     const raw = actor.getFlag?.(MODULE_ID, FLAG_DRAIN) ?? {};
-    return {
-        stun: Math.max(0, parseInt(raw.stun ?? 0, 10) || 0),
-        phys: Math.max(0, parseInt(raw.phys ?? 0, 10) || 0)
-    };
+    const stun = Math.max(0, parseInt(raw.stun ?? 0, 10) || 0);
+    const phys = Math.max(0, parseInt(raw.phys ?? 0, 10) || 0);
+    // on — учёт включён для этого персонажа; старые записи без флага считаем
+    // включёнными, если в них уже были числа
+    const on = typeof raw.on === "boolean" ? raw.on : (stun > 0 || phys > 0);
+    return { stun, phys, on };
 }
 
 function buildDrainPanel() {
-    const panel = document.createElement("div");
+    const panel = document.createElement("details");
     panel.className = "sr6-ru-drain";
+    const toggle = isGmUser()
+        ? `<label class="sr6-ru-drain-toggle"><input type="checkbox" class="sr6-ru-drain-on"> вести учёт истощения для этого персонажа</label>`
+        : "";
     panel.innerHTML = `
-        <div class="sr6-ru-drain-row">
-            <span class="sr6-ru-drain-label">Оглушение <span class="sr6-ru-drain-count" data-monitor-count="stun"></span>: от истощения</span>
-            <input type="number" class="sr6-ru-drain-input" data-monitor="stun" min="0" step="1" value="0"
-                   title="Сколько ячеек оглушения получено от истощения (магия, аптечка и первая помощь их не снимают)">
-        </div>
-        <div class="sr6-ru-drain-row">
-            <span class="sr6-ru-drain-label">Физический <span class="sr6-ru-drain-count" data-monitor-count="phys"></span>: от истощения</span>
-            <input type="number" class="sr6-ru-drain-input" data-monitor="phys" min="0" step="1" value="0"
-                   title="Сколько ячеек физического урона получено от истощения (переполнение счётчика оглушения)">
-        </div>
-        <div class="sr6-ru-drain-note">оранжевые ячейки — урон от истощения</div>`;
+        <summary class="sr6-ru-drain-summary">
+            <span class="sr6-ru-drain-title">Истощение — учёт урона</span>
+            <span class="sr6-ru-drain-badge"></span>
+        </summary>
+        <div class="sr6-ru-drain-body">
+            <div class="sr6-ru-drain-row">
+                <span class="sr6-ru-drain-label">Оглушение <span class="sr6-ru-drain-count" data-monitor-count="stun"></span>: от истощения</span>
+                <input type="number" class="sr6-ru-drain-input" data-monitor="stun" min="0" step="1" value="0"
+                       title="Сколько ячеек оглушения получено от истощения (магия, аптечка и первая помощь их не снимают)">
+            </div>
+            <div class="sr6-ru-drain-row">
+                <span class="sr6-ru-drain-label">Физический <span class="sr6-ru-drain-count" data-monitor-count="phys"></span>: от истощения</span>
+                <input type="number" class="sr6-ru-drain-input" data-monitor="phys" min="0" step="1" value="0"
+                       title="Сколько ячеек физического урона получено от истощения (переполнение счётчика оглушения)">
+            </div>
+            <div class="sr6-ru-drain-note">оранжевые ячейки — урон от истощения</div>
+            ${toggle}
+        </div>`;
     return panel;
 }
 
@@ -241,7 +264,8 @@ function watchDrainBoxes(root, actor) {
                 try {
                     const panel = root.querySelector(".sr6-ru-drain");
                     if (!panel) return;
-                    paintDrainBoxes(root, actor, getDrainFlags(actor));
+                    const flags = getDrainFlags(actor);
+                    paintDrainBoxes(root, actor, flags.on ? flags : { stun: 0, phys: 0 });
                 } catch (err) { /* лист мог закрыться */ }
             });
             observer.observe(box, { childList: true });
@@ -259,21 +283,40 @@ function syncDrainPanel(actor, root, panel) {
 
     // если урон вылечили ниже отметки об истощении — подрезаем сохранённое значение,
     // иначе при следующем росте урона старое число «всплыло» бы снова
-    const clamped = { stun: Math.min(flags.stun, stun.dmg), phys: Math.min(flags.phys, phys.dmg) };
-    if (clamped.stun !== flags.stun || clamped.phys !== flags.phys) {
-        actor.setFlag(MODULE_ID, FLAG_DRAIN, clamped).catch(err => console.warn("SR6-RU | не удалось сохранить урон от истощения", err));
+    let valueStun = flags.stun;
+    let valuePhys = flags.phys;
+    if (flags.on) {
+        valueStun = Math.min(flags.stun, stun.dmg);
+        valuePhys = Math.min(flags.phys, phys.dmg);
+        if (valueStun !== flags.stun || valuePhys !== flags.phys) {
+            actor.setFlag(MODULE_ID, FLAG_DRAIN, { stun: valueStun, phys: valuePhys, on: true })
+                .catch(err => console.warn("SR6-RU | не удалось сохранить урон от истощения", err));
+        }
     }
 
-    for (const [key, info, value] of [["stun", stun, clamped.stun], ["phys", phys, clamped.phys]]) {
+    panel.classList.toggle("sr6-ru-drain-off", !flags.on);
+    if (actor.id && DRAIN_UI_OPEN.has(actor.id)) panel.open = true;
+
+    const badge = panel.querySelector(".sr6-ru-drain-badge");
+    if (badge) {
+        badge.textContent = flags.on
+            ? `оглуш. ${valueStun} / физ. ${valuePhys}`
+            : "выкл";
+    }
+    const onBox = panel.querySelector(".sr6-ru-drain-on");
+    if (onBox) onBox.checked = flags.on;
+
+    for (const [key, info, value] of [["stun", stun, valueStun], ["phys", phys, valuePhys]]) {
         const input = panel.querySelector(`.sr6-ru-drain-input[data-monitor="${key}"]`);
         if (input) {
             input.max = String(info.dmg);
             input.value = String(value);
+            input.disabled = !flags.on;
         }
         const count = panel.querySelector(`[data-monitor-count="${key}"]`);
         if (count) count.textContent = `${info.dmg}/${info.max}`;
     }
-    paintDrainBoxes(root, actor, clamped);
+    paintDrainBoxes(root, actor, flags.on ? { stun: valueStun, phys: valuePhys } : { stun: 0, phys: 0 });
 }
 
 function bindDrainPanel(actor, root, panel) {
@@ -286,7 +329,8 @@ function bindDrainPanel(actor, root, panel) {
                 const physInput = panel.querySelector('.sr6-ru-drain-input[data-monitor="phys"]');
                 const next = {
                     stun: clampInt(stunInput?.value, 0, stun.dmg),
-                    phys: clampInt(physInput?.value, 0, phys.dmg)
+                    phys: clampInt(physInput?.value, 0, phys.dmg),
+                    on: true
                 };
                 if (stunInput) stunInput.value = String(next.stun);
                 if (physInput) physInput.value = String(next.phys);
@@ -297,6 +341,30 @@ function bindDrainPanel(actor, root, panel) {
             }
         });
     }
+    const onBox = panel.querySelector(".sr6-ru-drain-on");
+    if (onBox) {
+        onBox.addEventListener("change", async () => {
+            try {
+                const flags = getDrainFlags(actor);
+                const stun = monitorInfo(actor, "stun");
+                const phys = monitorInfo(actor, "phys");
+                await actor.setFlag(MODULE_ID, FLAG_DRAIN, {
+                    stun: Math.min(flags.stun, stun.dmg),
+                    phys: Math.min(flags.phys, phys.dmg),
+                    on: !!onBox.checked
+                });
+            } catch (err) {
+                console.warn("SR6-RU | не удалось сохранить настройку учёта истощения", err);
+            }
+        });
+    }
+    panel.addEventListener("toggle", () => {
+        try {
+            if (!actor.id) return;
+            if (panel.open) DRAIN_UI_OPEN.add(actor.id);
+            else DRAIN_UI_OPEN.delete(actor.id);
+        } catch (err) { /* лист мог закрыться */ }
+    });
 }
 
 function installDrainPanel(app, html) {
@@ -309,7 +377,15 @@ function installDrainPanel(app, html) {
         const table = root.querySelector("table.monitors");
         if (!table) return;
 
+        const flags = getDrainFlags(actor);
         let panel = root.querySelector(".sr6-ru-drain");
+        // у игроков блока нет, пока мастер не включил учёт для этого персонажа;
+        // мастеру строка-кат видна всегда, чтобы можно было включить
+        if (!flags.on && !isGmUser()) {
+            if (panel) panel.remove();
+            paintDrainBoxes(root, actor, { stun: 0, phys: 0 });
+            return;
+        }
         if (!panel) {
             panel = buildDrainPanel();
             // ставим панель под строкой счётчиков (после flex-строки «счётчики + преимущество + ньюены»),
@@ -321,7 +397,7 @@ function installDrainPanel(app, html) {
         syncDrainPanel(actor, root, panel);
         watchDrainBoxes(root, actor);
     } catch (err) {
-        console.warn("SR6-RU | не удалось добавить панель истощения", err);
+        console.warn("SR6-RU — не удалось добавить панель истощения", err);
     }
 }
 

@@ -1,19 +1,68 @@
 /* sr6-ru — дополнительные элементы модуля (панель истощения, подсветка ячеек, настройка фокуса) */
 
-/* ---------- Панель «урон от истощения» на листе игрока ---------- */
+/* ---------- Панель «урон от истощения» на листе игрока (кат) ---------- */
 
 .sr6-ru-drain {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
   max-width: 450px;
   margin-top: 6px;
-  padding: 6px 8px;
+  padding: 4px 8px;
   border-radius: 6px;
   background: rgba(255, 122, 0, 0.10);
   border: 1px solid rgba(255, 122, 0, 0.45);
   font-size: 12px;
   line-height: 1.25;
+}
+
+.sr6-ru-drain-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-weight: 600;
+  list-style: none;
+}
+
+.sr6-ru-drain-summary::-webkit-details-marker {
+  display: none;
+}
+
+.sr6-ru-drain-summary::before {
+  content: "▸";
+  font-size: 10px;
+  opacity: 0.8;
+}
+
+.sr6-ru-drain[open] .sr6-ru-drain-summary::before {
+  content: "▾";
+}
+
+.sr6-ru-drain-badge {
+  margin-left: auto;
+  font-weight: 400;
+  opacity: 0.8;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sr6-ru-drain-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 4px;
+}
+
+.sr6-ru-drain.sr6-ru-drain-off .sr6-ru-drain-row,
+.sr6-ru-drain.sr6-ru-drain-off .sr6-ru-drain-note {
+  display: none;
+}
+
+.sr6-ru-drain-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  font-size: 11px;
+  cursor: pointer;
 }
 
 .sr6-ru-drain-row {
