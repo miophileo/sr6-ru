@@ -175,6 +175,52 @@ body.theme-dark .sr6-ru-drain-note {
   opacity: 0.85;
 }
 
+/* ---------- Блок «боеприпас» на листах оружия и патронов ---------- */
+
+.sr6-ru-ammo-config {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-top: 1px solid rgba(128, 128, 128, 0.35);
+  font-size: 12px;
+}
+
+.sr6-ru-ammo-config h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+
+.sr6-ru-ammo-config .form-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+}
+
+.sr6-ru-ammo-config .form-group label {
+  flex: 0 0 130px;
+}
+
+.sr6-ru-ammo-config .form-group select,
+.sr6-ru-ammo-config .form-group input[type="number"] {
+  flex: 1 1 auto;
+  height: 22px;
+}
+
+.sr6-ru-ammo-config .sr6-ru-ammo-per {
+  flex: 0 0 80px;
+}
+
+.sr6-ru-ammo-current {
+  margin: 4px 0 0;
+  font-weight: 600;
+}
+
+.sr6-ru-ammo-note {
+  margin: 6px 0 0;
+  font-size: 11px;
+  opacity: 0.85;
+}
+
 /* ---------- Таблицы в журналах («Справочник правил (RU)») ---------- */
 /* Система shadowrun6-eden красит все <th> в фиолетовый на светло-сером фоне
    (--tablehead-background), а Foundry полосит строки серым. В журналах это

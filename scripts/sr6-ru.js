@@ -83,6 +83,15 @@ Hooks.once("init", () => {
         type: Boolean,
         default: true
     });
+
+    game.settings.register(MODULE_ID, "ammoTracking", {
+        name: "Автоучёт боеприпасов (перезарядка из инвентаря, урон от гранат)",
+        hint: "При перезарядке (⟳) оружия списывает нужные патроны или гранаты из инвентаря и заполняет счётчик боезапаса; для гранатомёта заряжает выбранную гранату (выбор — на листе оружия) и подставляет в оружие её урон и тип (ф/о). Если выключено — система работает как раньше (ammocount = ammocap без списания).",
+        scope: "world",
+        config: true,
+        type: Boolean,
+        default: true
+    });
 });
 
 /* ------------------------------------------------------------------ */
@@ -583,6 +592,11 @@ async function patchRollDialog() {
             } catch (err) {
                 console.warn("SR6-RU | ошибка автобонуса фокуса", err);
             }
+            try {
+                annotateGrenadeDamage(this, html);
+            } catch (err) {
+                console.warn("SR6-RU | ошибка подсказки урона гранаты", err);
+            }
             return result;
         };
         Object.defineProperty(RollDialog.prototype, "__sr6ruPatched", { value: true });
@@ -692,6 +706,340 @@ function installFocusConfig(app, html) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 6. Автоучёт боеприпасов: перезарядка из инвентаря и урон от гранат  */
+/* ------------------------------------------------------------------ */
+
+const FLAG_LOADED_AMMO = "loadedAmmo";
+const FLAG_AMMO_PICK = "ammoPick";
+const FLAG_AMMO_PER_ITEM = "ammoPerItem";
+
+function isWeaponGear(item) {
+    return item?.type === "gear" && String(item?.system?.type ?? "").toUpperCase().startsWith("WEAPON");
+}
+
+function isAmmoGear(item) {
+    return item?.type === "gear" && String(item?.system?.type ?? "").toUpperCase() === "AMMUNITION";
+}
+
+function ammoSubtype(item) {
+    return String(item?.system?.subtype ?? "").toUpperCase();
+}
+
+function isGrenadeAmmo(item) {
+    return isAmmoGear(item) && ammoSubtype(item) === "GRENADES";
+}
+
+function weaponAmmoKind(weapon) {
+    const subtype = String(weapon?.system?.subtype ?? "").toUpperCase();
+    const name = normText(weapon?.name);
+    if (subtype === "LAUNCHERS" || /гранатомет|подствольн|launcher/.test(name)) return "grenade";
+    return "bullet";
+}
+
+function ammoCountOf(item) {
+    const n = Number(String(item?.system?.count ?? 0).replace(",", "."));
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+function ammoPerItem(item) {
+    const flag = parseInt(item?.getFlag?.(MODULE_ID, FLAG_AMMO_PER_ITEM) ?? 0, 10);
+    if (Number.isFinite(flag) && flag >= 1) return flag;
+    const text = `${normText(item?.name)} ${normText(item?.system?.description ?? "")}`;
+    if (/пачк|пачек/.test(text)) {
+        const m = text.match(/по\s*(\d+)/);
+        if (m) {
+            const n = parseInt(m[1], 10);
+            if (Number.isFinite(n) && n >= 1 && n <= 1000) return n;
+        }
+    }
+    return 1;
+}
+
+function bulletTypeKey(item) {
+    const t = `${normText(item?.name)} ${normText(item?.system?.description ?? "")}`;
+    if (/пбо|бронебой|apds/.test(t)) return "apds";
+    if (/взрывн|explosive/.test(t)) return "explosive";
+    if (/стреловид|flechette/.test(t)) return "flechette";
+    if (/гелев|gel/.test(t)) return "gel";
+    if (/электрошок|шок|sticknshock/.test(t)) return "sticknshock";
+    if (/обычн|regular/.test(t)) return "regular";
+    return null;
+}
+
+function actorAmmoItems(actor) {
+    const items = actor?.items;
+    if (!items || typeof items[Symbol.iterator] !== "function") return [];
+    return [...items].filter(isAmmoGear);
+}
+
+function pickReloadAmmo(actor, weapon) {
+    const kind = weaponAmmoKind(weapon);
+    const all = actorAmmoItems(actor);
+    if (!all.length) return { kind, item: null, noAmmoAtAll: true };
+
+    const pickId = String(weapon?.getFlag?.(MODULE_ID, FLAG_AMMO_PICK) ?? "").trim();
+    if (pickId) {
+        const picked = all.find(it => it.id === pickId);
+        if (picked) {
+            if (ammoCountOf(picked) > 0) return { kind, item: picked, noAmmoAtAll: false };
+            return { kind, item: null, noAmmoAtAll: false, pickedEmpty: picked.name };
+        }
+    }
+
+    let list;
+    if (kind === "grenade") {
+        const gren = all.filter(it => ammoSubtype(it) === "GRENADES" && ammoCountOf(it) > 0);
+        const mini = gren.filter(it => /мини|подствольн/.test(normText(it.name)));
+        list = mini.length ? mini : gren;
+        list = [...list].sort((a, b) => ammoCountOf(b) - ammoCountOf(a));
+    } else {
+        const loaded = String(weapon?.system?.ammoLoaded ?? "regular").toLowerCase();
+        list = all.filter(it =>
+            ammoSubtype(it) === "AMMUNITION" && ammoCountOf(it) > 0 && (bulletTypeKey(it) ?? "regular") === loaded
+        );
+    }
+    if (!list.length) return { kind, item: null, noAmmoAtAll: false };
+    return { kind, item: list[0], noAmmoAtAll: false };
+}
+
+async function sr6ruReloadWeapon(actor, weapon) {
+    const cap = clampInt(weapon?.system?.ammocap, 0, 1000000);
+    if (!actor || !weapon || cap <= 0) return false;
+    const cur = clampInt(weapon?.system?.ammocount, 0, cap);
+
+    const pick = pickReloadAmmo(actor, weapon);
+    if (pick.noAmmoAtAll) return false; // в инвентаре нет боеприпасов вовсе — система заряжает как раньше
+    if (!pick.item) {
+        const msg = pick.pickedEmpty
+            ? `SR6-RU | «${weapon.name}»: выбранный боеприпас «${pick.pickedEmpty}» кончился — перезарядка отменена.`
+            : `SR6-RU | «${weapon.name}»: в инвентаре нет подходящего боеприпаса — перезарядка отменена.`;
+        ui.notifications?.warn(msg);
+        return true;
+    }
+
+    const item = pick.item;
+    const grenade = isGrenadeAmmo(item);
+    const per = Math.max(1, ammoPerItem(item));
+    const count = ammoCountOf(item);
+    const prev = weapon.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO) ?? null;
+    const sameType = prev?.itemId === item.id;
+    const need = sameType ? (cap - cur) : cap;
+    if (need <= 0) {
+        ui.notifications?.info(`«${weapon.name}» уже заряжено полностью (${cur}/${cap}).`);
+        return true;
+    }
+
+    const availPatrons = count * per;
+    const takePatrons = Math.min(need, availPatrons);
+    const unitsUsed = Math.min(count, Math.max(1, Math.ceil(takePatrons / per)));
+    const newCount = count - unitsUsed;
+    const newAmmo = Math.min(cap, (sameType ? cur : 0) + unitsUsed * per);
+
+    await item.update({ "system.count": newCount });
+
+    const fields = { "system.ammocount": newAmmo };
+    if (grenade) {
+        fields["system.dmg"] = Number(item.system?.dmg) || 0;
+        fields["system.stun"] = !!item.system?.stun;
+        fields["system.ammoLoaded"] = "regular";
+    }
+    await weapon.update(fields);
+
+    try {
+        await weapon.setFlag(MODULE_ID, FLAG_LOADED_AMMO, {
+            itemId: item.id,
+            name: item.name,
+            dmg: Number(item.system?.dmg) || 0,
+            dmgDef: String(item.system?.dmgDef ?? ""),
+            stun: !!item.system?.stun
+        });
+    } catch (err) {
+        console.warn("SR6-RU | не удалось сохранить заряженный боеприпас", err);
+    }
+
+    if (grenade) {
+        const dmgNote = item.system?.dmgDef ? ` · урон: ${item.system.dmgDef}` : "";
+        ui.notifications?.info(`«${weapon.name}»: заряжено ${newAmmo}/${cap} — ${item.name}${dmgNote} (осталось ${newCount} шт.)`);
+    } else {
+        ui.notifications?.info(`«${weapon.name}»: заряжено ${newAmmo}/${cap} — ${item.name} (списано ${unitsUsed} шт. × ${per}, осталось ${newCount})`);
+    }
+    return true;
+}
+
+async function patchAmmoTracking() {
+    try {
+        const mod = await import("/systems/shadowrun6-eden/module/applications/sheets/SR6ActorSheet.js");
+        const proto = mod?.default?.prototype;
+        if (proto && typeof proto._onWeaponAmmoReload === "function" && !proto.__sr6ruAmmoPatched) {
+            const orig = proto._onWeaponAmmoReload;
+            proto._onWeaponAmmoReload = async function (event) {
+                if (settingOn("ammoTracking")) {
+                    try {
+                        event?.preventDefault?.();
+                        const uuid = event?.currentTarget?.dataset?.itemUuid;
+                        const weapon = uuid ? await fromUuid(uuid) : null;
+                        const actor = this?.actor ?? weapon?.actor ?? null;
+                        if (weapon && await sr6ruReloadWeapon(actor, weapon)) return;
+                    } catch (err) {
+                        console.warn("SR6-RU | ошибка перезарядки (лист актёра)", err);
+                    }
+                }
+                return orig.call(this, event);
+            };
+            Object.defineProperty(proto, "__sr6ruAmmoPatched", { value: true });
+            console.log("SR6-RU | учёт боеприпасов подключён (лист актёра)");
+        }
+    } catch (err) {
+        console.warn("SR6-RU | не удалось подключить учёт боеприпасов (лист актёра)", err);
+    }
+
+    try {
+        const mod = await import("/systems/shadowrun6-eden/module/applications/sheets/SR6ItemSheet.js");
+        const proto = mod?.default?.prototype;
+        if (proto && typeof proto._weaponReload === "function" && !proto.__sr6ruAmmoPatched) {
+            const orig = proto._weaponReload;
+            proto._weaponReload = async function (event) {
+                if (settingOn("ammoTracking")) {
+                    try {
+                        event?.preventDefault?.();
+                        event?.stopPropagation?.();
+                        const weapon = this?.item ?? this?.document ?? null;
+                        const actor = weapon?.actor ?? this?.actor ?? null;
+                        if (weapon && await sr6ruReloadWeapon(actor, weapon)) return;
+                    } catch (err) {
+                        console.warn("SR6-RU | ошибка перезарядки (лист предмета)", err);
+                    }
+                }
+                return orig.call(this, event);
+            };
+            Object.defineProperty(proto, "__sr6ruAmmoPatched", { value: true });
+            console.log("SR6-RU | учёт боеприпасов подключён (лист предмета)");
+        }
+    } catch (err) {
+        console.warn("SR6-RU | не удалось подключить учёт боеприпасов (лист предмета)", err);
+    }
+}
+
+function buildWeaponAmmoBox(weapon) {
+    const actor = weapon.actor;
+    const box = document.createElement("div");
+    box.className = "sr6-ru-ammo-config";
+    const pickId = String(weapon.getFlag?.(MODULE_ID, FLAG_AMMO_PICK) ?? "");
+    const loaded = weapon.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO) ?? null;
+    const all = actor ? actorAmmoItems(actor) : [];
+    all.sort((a, b) => ammoCountOf(b) - ammoCountOf(a));
+    let opts = `<option value="">Авто (по типу патронов / самый многочисленный)</option>`;
+    for (const it of all) {
+        const cnt = ammoCountOf(it);
+        const per = ammoPerItem(it);
+        const tail = per > 1 ? `${cnt} × ${per} = ${cnt * per} шт.` : `${cnt} шт.`;
+        opts += `<option value="${it.id}"${it.id === pickId ? " selected" : ""}>${it.name} — ${tail}</option>`;
+    }
+    const loadedLine = loaded?.itemId
+        ? `<p class="sr6-ru-ammo-current">Заряжено: ${loaded.name}${loaded.dmgDef ? ` · урон ${loaded.dmgDef}` : ""}</p>`
+        : "";
+    box.innerHTML = `
+        <h3>Модуль sr6-ru — боеприпас</h3>
+        <div class="form-group">
+            <label>Чем заряжать (⟳)</label>
+            <select class="sr6-ru-ammo-pick">${opts}</select>
+        </div>
+        ${loadedLine}
+        <p class="sr6-ru-ammo-note">При перезарядке (⟳) списывает этот боеприпас из инвентаря и заполняет счётчик; у гранатомёта берёт из заряженной гранаты урон и тип (ф/о). Число патронов в 1 шт. (для пачек) — на листе патрона.</p>`;
+    return box;
+}
+
+function wireWeaponAmmoBox(weapon, box) {
+    const sel = box.querySelector(".sr6-ru-ammo-pick");
+    if (!sel) return;
+    sel.addEventListener("change", async () => {
+        try {
+            const val = sel.value || "";
+            if (val) await weapon.setFlag(MODULE_ID, FLAG_AMMO_PICK, val);
+            else await weapon.unsetFlag(MODULE_ID, FLAG_AMMO_PICK);
+        } catch (err) {
+            console.warn("SR6-RU | не удалось сохранить выбор боеприпаса", err);
+        }
+    });
+}
+
+function buildAmmoPerItemBox(item) {
+    const per = ammoPerItem(item);
+    const box = document.createElement("div");
+    box.className = "sr6-ru-ammo-config";
+    box.innerHTML = `
+        <h3>Модуль sr6-ru — боеприпас</h3>
+        <div class="form-group">
+            <label>Патронов в 1 шт.</label>
+            <input type="number" class="sr6-ru-ammo-per" min="1" step="1" value="${per}">
+        </div>
+        <p class="sr6-ru-ammo-note">Для патронов в пачках (например, «20 пачек по 10») — 10; для гранат и штучных — 1. Используется при перезарядке.</p>`;
+    return box;
+}
+
+function installAmmoConfig(app, html) {
+    try {
+        if (!settingOn("ammoTracking")) return;
+        const item = app?.item ?? app?.document ?? app?.object;
+        if (!item) return;
+        if (app?.isEditable === false || item.isOwner === false) return;
+        const root = elementOf(html);
+        if (!root) return;
+        const section = root.querySelector(".sheet-body .section") ?? root.querySelector(".sheet-body");
+        if (!section) return;
+
+        if (isWeaponGear(item) && Number(item.system?.ammocap) > 0) {
+            if (!item.actor) return;
+            if (root.querySelector(".sr6-ru-ammo-config")) return;
+            const box = buildWeaponAmmoBox(item);
+            section.appendChild(box);
+            wireWeaponAmmoBox(item, box);
+            return;
+        }
+
+        if (isAmmoGear(item) && item.actor) {
+            if (root.querySelector(".sr6-ru-ammo-per")) return;
+            const box = buildAmmoPerItemBox(item);
+            section.appendChild(box);
+            const input = box.querySelector(".sr6-ru-ammo-per");
+            input?.addEventListener("change", async () => {
+                try {
+                    const n = clampInt(input.value, 1, 10000);
+                    input.value = String(n);
+                    if (n === 1) await item.unsetFlag(MODULE_ID, FLAG_AMMO_PER_ITEM);
+                    else await item.setFlag(MODULE_ID, FLAG_AMMO_PER_ITEM, n);
+                } catch (err) {
+                    console.warn("SR6-RU | не удалось сохранить число патронов в единице", err);
+                }
+            });
+        }
+    } catch (err) {
+        console.warn("SR6-RU | не удалось добавить блок боеприпаса на лист предмета", err);
+    }
+}
+
+function annotateGrenadeDamage(dialog, html) {
+    try {
+        if (!settingOn("ammoTracking")) return;
+        const prepared = dialog?.prepared ?? dialog?.options?.prepared;
+        const item = prepared?.item;
+        if (!item || String(prepared?.rollType ?? "") !== "weapon") return;
+        const loaded = item.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO);
+        if (!loaded?.dmgDef) return;
+        const root = elementOf(html);
+        if (!root || typeof root.querySelector !== "function") return;
+        const el = root.querySelector("span[name='calcDamage']") ?? root.querySelector("td[name='calcDamage']");
+        if (!el) return;
+        const tip = `Урон гранаты «${loaded.name}»: ${loaded.dmgDef}`;
+        el.title = tip;
+        const td = el.closest?.("td");
+        if (td && !td.title) td.title = tip;
+    } catch (err) {
+        console.warn("SR6-RU | не удалось добавить подсказку урона гранаты", err);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Подключение                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -701,6 +1049,7 @@ Hooks.on("renderShadowrun6ActorSheetPC", (app, html, data) => {
 
 Hooks.on("renderSR6ItemSheet", (app, html, data) => {
     installFocusConfig(app, html);
+    installAmmoConfig(app, html);
 });
 
 Hooks.once("ready", async () => {
@@ -714,5 +1063,10 @@ Hooks.once("ready", async () => {
         await patchRollDialog();
     } catch (err) {
         console.warn("SR6-RU | не удалось включить автобонус фокуса", err);
+    }
+    try {
+        await patchAmmoTracking();
+    } catch (err) {
+        console.warn("SR6-RU | не удалось включить учёт боеприпасов", err);
     }
 });
