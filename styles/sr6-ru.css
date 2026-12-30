@@ -262,29 +262,6 @@ body.theme-dark .sr6-ru-drain-note {
   background-color: rgba(128, 128, 128, 0.07);
 }
 
-/* ---------- Диалог броска: заголовки и таблица ---------- */
-/* Система shadowrun6-eden красит заголовки h2/h3/h4.highlight в фиолетовый
-   (--highlight-color: #960570), h4 набирает широким шрифтом Syncopate
-   (sr-fonts.css, --font-h4), а th — фиолетовым на светло-сером. На светлом
-   фоне это читается плохо; возвращаем цвет темы и основной шрифт Play. */
-
-.sr6-roll-dialog h2,
-.sr6-roll-dialog h2.highlight,
-.sr6-roll-dialog h3,
-.sr6-roll-dialog h4,
-.sr6-roll-dialog h4.highlight {
-  color: inherit;
-  font-family: var(--font-primary, "Play", sans-serif);
-  text-shadow: none;
-}
-
-.sr6-roll-dialog th {
-  color: inherit;
-  background-color: rgba(128, 128, 128, 0.22);
-  text-shadow: none;
-  border: 1px solid rgba(128, 128, 128, 0.35);
-}
-
 /* ---------- Лист предмета: шапка с HUD не сжимается ---------- */
 /* В Foundry v13+ окно листа предмета ограничено по высоте, а шапка листа
    (.item-sheet-header) — flex-элемент колонки формы: она сжималась до своего
