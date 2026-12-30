@@ -105,6 +105,15 @@ Hooks.once("init", () => {
         default: true,
         onChange: () => refreshPlayerSheets()
     });
+
+    game.settings.register(MODULE_ID, "qualityEdge", {
+        name: "Автобонус Преимущества от качеств",
+        hint: "В диалоге броска качества «Закалённость», «Стойкость», «Сопротивление магии», «Устойчивость к токсинам» и «Аналитический ум» сами добавляют Преимущество (Edge): к сопротивлению урону, матричному урону, защите от заклинаний, защите от токсинов и проверкам Логики.",
+        scope: "world",
+        config: true,
+        type: Boolean,
+        default: true
+    });
 });
 
 /* ------------------------------------------------------------------ */
@@ -584,6 +593,212 @@ function applyFocusBonusToDialog(dialog, html) {
     input.title = input.title ? `${input.title}\n${hintText}` : hintText;
 }
 
+/* ------------------------------------------------------------------ */
+/* Качества: автобонус Преимущества (Edge) в диалоге броска            */
+/* ------------------------------------------------------------------ */
+
+// Правила: качество -> какая проверка получает +N Преимущества.
+// Названия — как в русском компендиуме качеств (сравниваются без регистра).
+const QUALITY_EDGE_RULES = [
+    {
+        label: "Закалённость",
+        names: ["закаленность"],
+        test: (prepared) => prepared?.rollType === "soak"
+            && (prepared?.soakType === "damage_phys" || prepared?.soakType === "damage_stun"),
+        bonus: 1
+    },
+    {
+        label: "Стойкость",
+        names: ["стойкость"],
+        test: (prepared) => prepared?.rollType === "soak"
+            && prepared?.soakType === "damage_matrix",
+        bonus: 1
+    },
+    {
+        label: "Сопротивление магии",
+        names: ["сопротивление магии"],
+        test: (prepared) => {
+            const id = dialogDefenseId(prepared);
+            return id === "spells_direct" || id === "spells_indirect" || id === "spells_other";
+        },
+        bonus: 1
+    },
+    {
+        label: "Устойчивость к токсинам",
+        names: ["устойчивость к токсинам"],
+        test: (prepared) => dialogDefenseId(prepared) === "toxin",
+        bonus: 1
+    },
+    {
+        label: "Аналитический ум",
+        names: ["аналитический ум"],
+        test: (prepared) => isLogicTest(prepared),
+        bonus: 1
+    }
+];
+
+function localizedOrEmpty(key) {
+    try {
+        return String(game.i18n?.localize?.(key) ?? "");
+    } catch (err) {
+        return "";
+    }
+}
+
+// Как система выбирает проверку: defendWith (боевой поток) или подпись
+// кнопки «Защита от…» на листе (actionText = shadowrun6.defense.<id>).
+function dialogDefenseId(prepared) {
+    const dw = String(prepared?.defendedWith ?? prepared?.defendWith ?? "").toLowerCase();
+    if (dw) return dw;
+    const action = String(prepared?.actionText ?? "").trim();
+    const check = String(prepared?.checkText ?? "").trim();
+    if (!action && !check) return "";
+    const ids = ["spells_direct", "spells_indirect", "spells_other", "toxin", "physical", "astral", "damage_physical", "damage_astral"];
+    for (const id of ids) {
+        const label = localizedOrEmpty("shadowrun6.defense." + id);
+        if (label && (action === label || check === label)) return id;
+    }
+    return "";
+}
+
+function skillAttributeId(prepared) {
+    if (prepared?.attrib) {
+        return String(prepared.attrib).toLowerCase().replace(/^attributes\./, "");
+    }
+    const skillId = prepared?.skillId;
+    if (skillId) {
+        try {
+            const def = CONFIG?.SR6?.ATTRIB_BY_SKILL?.get?.(skillId);
+            if (def?.attrib) return String(def.attrib).toLowerCase();
+        } catch (err) {
+            /* конфиг системы недоступен — считаем без атрибута */
+        }
+    }
+    return "";
+}
+
+function isLogicTest(prepared) {
+    if (String(prepared?.rollType ?? "") === "soak") return false;
+    const tested = String(prepared?.attributeTested ?? "").toLowerCase();
+    if (tested === "logic" || tested === "log") return true;
+    const attrib = skillAttributeId(prepared);
+    if (attrib === "log" || attrib === "logic") return true;
+    return false;
+}
+
+function actorQualityNames(actor) {
+    const out = [];
+    try {
+        for (const item of actor?.items ?? []) {
+            if (!item) continue;
+            const category = String(item.system?.category ?? "").toUpperCase();
+            const isQuality = item.type === "quality" || category === "ADVANTAGE" || category === "DISADVANTAGE";
+            if (isQuality && item.name) out.push(normText(item.name));
+        }
+    } catch (err) {
+        /* без списка предметов бонусов не будет */
+    }
+    return out;
+}
+
+function qualityEdgeBonuses(actor, prepared) {
+    const names = actorQualityNames(actor);
+    const bonuses = [];
+    for (const rule of QUALITY_EDGE_RULES) {
+        const has = names.some((n) => rule.names.some((frag) =>
+            n === frag || n.startsWith(frag + " ") || n.startsWith(frag + "(")));
+        if (!has) continue;
+        let applies = false;
+        try {
+            applies = !!rule.test(prepared);
+        } catch (err) {
+            applies = false;
+        }
+        if (applies && rule.bonus > 0) {
+            bonuses.push({ label: rule.label, bonus: rule.bonus });
+        }
+    }
+    return bonuses;
+}
+
+// Вызывается после системного _onCalcEdge: добавляет бонус качеств к
+// приобретаемому Преимуществу (edgePlayer) с теми же ограничениями
+// (максимум 7/8 и лимит за раунд), обновляет цифру и список трат.
+function applyQualityEdgeBonus(dialog) {
+    if (!settingOn("qualityEdge")) return;
+    const prepared = dialog?.prepared ?? dialog?.options?.prepared;
+    const res = dialog?.dialogResult;
+    const actor = dialog?.actor ?? dialog?.options?.actor;
+    if (!prepared || !res || !actor || res.noEdgeGain) return;
+
+    const bonuses = qualityEdgeBonuses(actor, prepared);
+    if (!bonuses.length) return;
+    const total = bonuses.reduce((sum, b) => sum + b.bonus, 0);
+    if (!total) return;
+
+    const actorData = actor.system ?? actor.data?.data ?? {};
+    const edgeValue = Number(actorData.edge?.value ?? 0) || 0;
+    const maxEdge = res.tempEdge ? 8 : 7;
+
+    let max = 2;
+    try {
+        const setting = game.settings.get("shadowrun6-eden", "maxEdgePerRound");
+        if (setting !== undefined && setting !== null && !Number.isNaN(Number(setting))) {
+            max = Number(setting);
+        }
+    } catch (err) {
+        /* настройка недоступна — оставим разумный предел */
+    }
+    if (game.combat && typeof game.combat.getMaxEdgeGain === "function") {
+        try {
+            const combatMax = Number(game.combat.getMaxEdgeGain(actor));
+            if (!Number.isNaN(combatMax)) max = combatMax;
+        } catch (err) {
+            /* лимит раунда не прочитался */
+        }
+    }
+
+    let edgePlayer = Number(res.edgePlayer ?? 0) || 0;
+    edgePlayer = Math.min(edgePlayer + total, max);
+    if (edgeValue + edgePlayer > maxEdge) {
+        edgePlayer = Math.max(0, maxEdge - edgeValue);
+    }
+    res.edgePlayer = edgePlayer;
+    dialog.edge = Math.min(maxEdge, edgeValue + edgePlayer);
+
+    const root = dialog.html?.[0] ?? dialog._element?.[0] ?? null;
+    if (!root || typeof root.querySelector !== "function") return;
+    const poolLabel = root.querySelector("label[name='edgePool']") ?? root.getElementsByClassName("edge-value")[0];
+    if (poolLabel) {
+        poolLabel.innerText = String(dialog.edge);
+        const note = "Качество: " + bonuses.map((b) => `${b.label} +${b.bonus}`).join(", ");
+        if (!poolLabel.dataset.sr6ruBaseTitle) {
+            poolLabel.dataset.sr6ruBaseTitle = poolLabel.title || "";
+        }
+        poolLabel.title = poolLabel.dataset.sr6ruBaseTitle
+            ? poolLabel.dataset.sr6ruBaseTitle + "\n" + note
+            : note;
+    }
+    try {
+        if (typeof dialog._updateEdgeBoosts === "function") {
+            const boostsEl = root.getElementsByClassName("edgeBoosts")[0];
+            if (boostsEl) dialog._updateEdgeBoosts(boostsEl, dialog.edge);
+        }
+    } catch (err) {
+        /* список трат обновится при следующем изменении */
+    }
+    try {
+        const label = root.querySelector("#edgeLabel");
+        if (label) {
+            const note = "Качество: " + bonuses.map((b) => `${b.label} +${b.bonus}`).join(", ");
+            label.innerText = (label.innerText ? label.innerText + " · " : "") + note;
+        }
+    } catch (err) {
+        /* подписи нет в этой версии шаблона */
+    }
+    console.log("SR6-RU | качества дали Преимущество:", bonuses, "edgePlayer=", res.edgePlayer, "edge=", dialog.edge);
+}
+
 async function patchRollDialog() {
     try {
         const mod = await import("/systems/shadowrun6-eden/module/applications/RollDialog.js");
@@ -612,6 +827,20 @@ async function patchRollDialog() {
             }
             return result;
         };
+        const origCalcEdge = RollDialog.prototype._onCalcEdge;
+        if (typeof origCalcEdge === "function") {
+            RollDialog.prototype._onCalcEdge = function (event) {
+                const result = origCalcEdge.call(this, event);
+                try {
+                    applyQualityEdgeBonus(this);
+                } catch (err) {
+                    console.warn("SR6-RU | ошибка автобонуса качеств", err);
+                }
+                return result;
+            };
+        } else {
+            console.warn("SR6-RU | _onCalcEdge не найден в RollDialog, автобонус качеств не подключён");
+        }
         Object.defineProperty(RollDialog.prototype, "__sr6ruPatched", { value: true });
         console.log("SR6-RU | автобонус фокуса в диалоге броска подключён");
     } catch (err) {
