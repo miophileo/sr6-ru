@@ -797,76 +797,63 @@ function actorAmmoItems(actor) {
     return [...items].filter(isAmmoGear);
 }
 
-function pickReloadAmmo(actor, weapon) {
+// Класс боеприпаса: тип пули (обычные/взрывные/ПБОП…) или название гранаты.
+function ammoClassOf(item) {
+    if (!item) return "";
+    if (isGrenadeAmmo(item)) return "grenade:" + normText(item.name);
+    return "bullet:" + (bulletTypeKey(item) ?? "regular");
+}
+
+// Класс заряженного ранее боеприпаса по флагу оружия (старый флаг без ammoClass — по имени).
+function loadedAmmoClass(weapon) {
+    const prev = weapon?.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO) ?? null;
+    if (!prev) return null;
+    if (prev.ammoClass) return String(prev.ammoClass);
+    if (String(prev.dmgDef ?? "").trim() || Number(prev.dmg) > 0) return "grenade:" + normText(prev.name);
+    return "bullet:" + (bulletTypeKey({ name: prev.name }) ?? "regular");
+}
+
+// План перезарядки: подходящие стопки боеприпаса по убыванию остатка.
+// Один тип патронов может лежать несколькими стопками (например, по 10 шт. из компендиума).
+function reloadAmmoPlan(actor, weapon) {
     const kind = weaponAmmoKind(weapon);
     const all = actorAmmoItems(actor);
-    if (!all.length) return { kind, item: null, noAmmoAtAll: true };
+    if (!all.length) return { kind, items: [], noAmmoAtAll: true };
+    const byStock = arr => [...arr].sort((a, b) => ammoPatronsOf(b) - ammoPatronsOf(a));
 
     const pickId = String(weapon?.getFlag?.(MODULE_ID, FLAG_AMMO_PICK) ?? "").trim();
-    if (pickId) {
-        const picked = all.find(it => it.id === pickId);
-        if (picked) {
-            if (ammoPatronsOf(picked) > 0) return { kind, item: picked, noAmmoAtAll: false };
-            return { kind, item: null, noAmmoAtAll: false, pickedEmpty: picked.name };
-        }
+    const picked = pickId ? all.find(it => it.id === pickId) : null;
+    if (picked) {
+        const cls = ammoClassOf(picked);
+        const rest = all.filter(it => it.id !== picked.id && ammoClassOf(it) === cls && ammoPatronsOf(it) > 0);
+        if (ammoPatronsOf(picked) > 0) return { kind, items: [picked, ...byStock(rest)], noAmmoAtAll: false };
+        if (rest.length) return { kind, items: byStock(rest), noAmmoAtAll: false };
+        return { kind, items: [], noAmmoAtAll: false, pickedEmpty: picked.name };
     }
 
-    let list;
+    let pool;
     if (kind === "grenade") {
-        const gren = all.filter(it => ammoSubtype(it) === "GRENADES" && ammoPatronsOf(it) > 0);
+        const gren = all.filter(it => isGrenadeAmmo(it) && ammoPatronsOf(it) > 0);
         const mini = gren.filter(it => /мини|подствольн/.test(normText(it.name)));
-        list = mini.length ? mini : gren;
-        list = [...list].sort((a, b) => ammoPatronsOf(b) - ammoPatronsOf(a));
+        pool = mini.length ? mini : gren;
     } else {
         const loaded = String(weapon?.system?.ammoLoaded ?? "regular").toLowerCase();
-        list = all.filter(it =>
+        pool = all.filter(it =>
             ammoSubtype(it) === "AMMUNITION" && ammoPatronsOf(it) > 0 && (bulletTypeKey(it) ?? "regular") === loaded
         );
     }
-    if (!list.length) return { kind, item: null, noAmmoAtAll: false };
-    return { kind, item: list[0], noAmmoAtAll: false };
+    return { kind, items: byStock(pool), noAmmoAtAll: false };
 }
 
-async function sr6ruReloadWeapon(actor, weapon) {
-    const cap = clampInt(weapon?.system?.ammocap, 0, 1000000);
-    if (!actor || !weapon || cap <= 0) return false;
-    const cur = clampInt(weapon?.system?.ammocount, 0, cap);
-
-    const pick = pickReloadAmmo(actor, weapon);
-    if (pick.noAmmoAtAll) return false; // в инвентаре нет боеприпасов вовсе — система заряжает как раньше
-    if (!pick.item) {
-        const msg = pick.pickedEmpty
-            ? `SR6-RU | «${weapon.name}»: выбранный боеприпас «${pick.pickedEmpty}» кончился — перезарядка отменена.`
-            : `SR6-RU | «${weapon.name}»: в инвентаре нет подходящего боеприпаса — перезарядка отменена.`;
-        ui.notifications?.warn(msg);
-        return true;
-    }
-
-    const item = pick.item;
-    const grenade = isGrenadeAmmo(item);
+// Списывает ровно take патронов со стопки: сначала из россыпи (открытая пачка), потом
+// открывает следующие целые пачки — без округления до целой пачки.
+async function spendAmmoFromItem(item, take) {
     const per = Math.max(1, ammoPerItem(item));
     const count = ammoCountOf(item);
     const looseBefore = ammoLoose(item);
-    const prev = weapon.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO) ?? null;
-    const sameType = prev?.itemId === item.id;
-    const need = sameType ? (cap - cur) : cap;
-    if (need <= 0) {
-        ui.notifications?.info(`«${weapon.name}» уже заряжено полностью (${cur}/${cap}).`);
-        return true;
-    }
-
-    const availPatrons = count * per + looseBefore;
-    const takePatrons = Math.min(need, availPatrons);
-    if (takePatrons <= 0) {
-        ui.notifications?.warn(`«${weapon.name}»: у «${item.name}» не осталось патронов — перезарядка отменена.`);
-        return true;
-    }
-
-    // Списываем ровно недостающие патроны: сначала из россыпи (открытая пачка),
-    // потом открываем следующую целую пачку — без округления до целой пачки.
     let loose = looseBefore;
     let packs = count;
-    let rem = takePatrons;
+    let rem = take;
     const fromLoose = Math.min(loose, rem);
     loose -= fromLoose;
     rem -= fromLoose;
@@ -875,17 +862,82 @@ async function sr6ruReloadWeapon(actor, weapon) {
         packs -= openPacks;
         loose += openPacks * per - rem;
     }
-    const newCount = packs;
-    const newLoose = loose;
-    const newAmmo = Math.min(cap, (sameType ? cur : 0) + takePatrons);
-
-    await item.update({ "system.count": newCount });
+    await item.update({ "system.count": packs });
     try {
-        if (newLoose > 0) await item.setFlag(MODULE_ID, FLAG_AMMO_LOOSE, newLoose);
+        if (loose > 0) await item.setFlag(MODULE_ID, FLAG_AMMO_LOOSE, loose);
         else if (looseBefore > 0) await item.unsetFlag(MODULE_ID, FLAG_AMMO_LOOSE);
     } catch (err) {
         console.warn("SR6-RU | не удалось сохранить остаток открытой пачки", err);
     }
+    return { packs, loose };
+}
+
+async function sr6ruReloadWeapon(actor, weapon) {
+    const cap = clampInt(weapon?.system?.ammocap, 0, 1000000);
+    if (!actor || !weapon || cap <= 0) return false;
+    const cur = clampInt(weapon?.system?.ammocount, 0, cap);
+
+    const plan = reloadAmmoPlan(actor, weapon);
+    if (plan.noAmmoAtAll) return false; // в инвентаре нет боеприпасов вовсе — система заряжает как раньше
+    if (!plan.items.length) {
+        const msg = plan.pickedEmpty
+            ? `SR6-RU | «${weapon.name}»: выбранный боеприпас «${plan.pickedEmpty}» кончился — перезарядка отменена.`
+            : `SR6-RU | «${weapon.name}»: в инвентаре нет подходящего боеприпаса — перезарядка отменена.`;
+        ui.notifications?.warn(msg);
+        return true;
+    }
+
+    const item = plan.items[0];
+    const grenade = isGrenadeAmmo(item);
+    const prev = weapon.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO) ?? null;
+    const wantClass = ammoClassOf(item);
+    const prevClass = loadedAmmoClass(weapon);
+    // Тот же класс боеприпаса (тип пули / название гранаты), даже если стопка в инвентаре другая —
+    // дозаряжаем только недостающее. Другой класс — полная замена магазина.
+    const sameType = !!prev && prevClass === wantClass;
+    const need = sameType ? (cap - cur) : cap;
+    if (need <= 0) {
+        ui.notifications?.info(`«${weapon.name}» уже заряжено полностью (${cur}/${cap}).`);
+        return true;
+    }
+
+    const totals = plan.items.map(it => ammoPatronsOf(it));
+    const totalBefore = totals.reduce((a, b) => a + b, 0);
+    let rem = need;
+    let taken = 0;
+    for (let i = 0; i < plan.items.length && rem > 0; i++) {
+        const avail = totals[i];
+        if (avail <= 0) continue;
+        const take = Math.min(rem, avail);
+        try {
+            await spendAmmoFromItem(plan.items[i], take);
+        } catch (err) {
+            console.warn("SR6-RU | не удалось списать боеприпас", err);
+            break;
+        }
+        taken += take;
+        rem -= take;
+    }
+    if (taken <= 0) {
+        ui.notifications?.warn(`«${weapon.name}»: у «${item.name}» не осталось патронов — перезарядка отменена.`);
+        return true;
+    }
+    const leftTotal = totalBefore - taken;
+
+    // При смене типа боеприпаса невыстреленные патроны старого магазина возвращаем в его стопку.
+    if (!sameType && cur > 0 && prev?.itemId) {
+        try {
+            const old = actorAmmoItems(actor).find(it => it.id === prev.itemId);
+            if (old) {
+                if (isGrenadeAmmo(old)) await old.update({ "system.count": ammoCountOf(old) + cur });
+                else await old.setFlag(MODULE_ID, FLAG_AMMO_LOOSE, ammoLoose(old) + cur);
+            }
+        } catch (err) {
+            console.warn("SR6-RU | не удалось вернуть остаток старого боеприпаса", err);
+        }
+    }
+
+    const newAmmo = Math.min(cap, (sameType ? cur : 0) + taken);
 
     const fields = { "system.ammocount": newAmmo };
     if (grenade) {
@@ -899,6 +951,7 @@ async function sr6ruReloadWeapon(actor, weapon) {
         await weapon.setFlag(MODULE_ID, FLAG_LOADED_AMMO, {
             itemId: item.id,
             name: item.name,
+            ammoClass: wantClass,
             dmg: Number(item.system?.dmg) || 0,
             dmgDef: String(item.system?.dmgDef ?? ""),
             stun: !!item.system?.stun
@@ -909,13 +962,9 @@ async function sr6ruReloadWeapon(actor, weapon) {
 
     if (grenade) {
         const dmgNote = item.system?.dmgDef ? ` · урон: ${item.system.dmgDef}` : "";
-        ui.notifications?.info(`«${weapon.name}»: заряжено ${newAmmo}/${cap} — ${item.name}${dmgNote} (осталось ${newCount} шт.)`);
+        ui.notifications?.info(`«${weapon.name}»: заряжено ${newAmmo}/${cap} — ${item.name}${dmgNote} (осталось ${leftTotal} шт.)`);
     } else {
-        const totalAfter = newCount * per + newLoose;
-        const stock = per > 1
-            ? (newLoose > 0 ? `${totalAfter} патр. (${newCount} пачек + ${newLoose} шт.)` : `${totalAfter} патр. (${newCount} × ${per})`)
-            : `${totalAfter} шт.`;
-        ui.notifications?.info(`«${weapon.name}»: заряжено ${newAmmo}/${cap} — ${item.name} (списано ${takePatrons} патр., осталось ${stock})`);
+        ui.notifications?.info(`«${weapon.name}»: заряжено ${newAmmo}/${cap} — ${item.name} (списано ${taken} патр., осталось ${leftTotal} патр.)`);
     }
     return true;
 }
