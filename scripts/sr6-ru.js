@@ -933,45 +933,82 @@ async function patchAmmoTracking() {
     }
 }
 
-function buildWeaponAmmoBox(weapon) {
-    const actor = weapon.actor;
-    const box = document.createElement("div");
-    box.className = "sr6-ru-ammo-config";
-    const pickId = String(weapon.getFlag?.(MODULE_ID, FLAG_AMMO_PICK) ?? "");
-    const loaded = weapon.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO) ?? null;
+function ammoActorOf(weapon) {
+    const actor = weapon?.actor ?? null;
+    if (actor) return actor;
+    const parent = weapon?.parent ?? null;
+    return parent?.documentName === "Actor" ? parent : null;
+}
+
+function ammoPickOptions(weapon) {
+    const actor = ammoActorOf(weapon);
+    const pickId = String(weapon?.getFlag?.(MODULE_ID, FLAG_AMMO_PICK) ?? "");
     const all = actor ? actorAmmoItems(actor) : [];
     all.sort((a, b) => ammoCountOf(b) - ammoCountOf(a));
-    let opts = `<option value="">Авто (по типу патронов / самый многочисленный)</option>`;
+    let opts = `<option value="">${all.length
+        ? "Авто (по типу патронов / самый многочисленный)"
+        : "Авто — боеприпасов в инвентаре не найдено"}</option>`;
     for (const it of all) {
         const cnt = ammoCountOf(it);
         const per = ammoPerItem(it);
         const tail = per > 1 ? `${cnt} × ${per} = ${cnt * per} шт.` : `${cnt} шт.`;
         opts += `<option value="${it.id}"${it.id === pickId ? " selected" : ""}>${it.name} — ${tail}</option>`;
     }
+    return { opts, count: all.length };
+}
+
+function buildWeaponAmmoBox(weapon) {
+    const box = document.createElement("div");
+    box.className = "sr6-ru-ammo-config";
+    const loaded = weapon.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO) ?? null;
+    const { opts, count } = ammoPickOptions(weapon);
     const loadedLine = loaded?.itemId
         ? `<p class="sr6-ru-ammo-current">Заряжено: ${loaded.name}${loaded.dmgDef ? ` · урон ${loaded.dmgDef}` : ""}</p>`
         : "";
+    const emptyNote = count ? ""
+        : `<p class="sr6-ru-ammo-empty">Модуль не видит на листе этого персонажа предметов-боеприпасов (патроны и гранаты — тип «Боеприпасы»). Проверьте, что они лежат в инвентаре именно этого персонажа.</p>`;
     box.innerHTML = `
         <h3>Модуль sr6-ru — боеприпас</h3>
         <div class="form-group">
             <label>Чем заряжать (⟳)</label>
             <select class="sr6-ru-ammo-pick">${opts}</select>
         </div>
+        ${emptyNote}
         ${loadedLine}
         <p class="sr6-ru-ammo-note">При перезарядке (⟳) списывает этот боеприпас из инвентаря и заполняет счётчик; у гранатомёта берёт из заряженной гранаты урон и тип (ф/о). Число патронов в 1 шт. (для пачек) — на листе патрона.</p>`;
     return box;
 }
 
+function refreshWeaponAmmoOptions(weapon, box) {
+    const sel = box?.querySelector(".sr6-ru-ammo-pick");
+    if (!sel) return;
+    const cur = sel.value;
+    const { opts } = ammoPickOptions(weapon);
+    sel.innerHTML = opts;
+    if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
+}
+
 function wireWeaponAmmoBox(weapon, box) {
     const sel = box.querySelector(".sr6-ru-ammo-pick");
     if (!sel) return;
-    sel.addEventListener("change", async () => {
+    const refresh = () => {
         try {
+            refreshWeaponAmmoOptions(weapon, box);
+        } catch (err) {
+            console.warn("SR6-RU | не удалось обновить список боеприпасов", err);
+        }
+    };
+    sel.addEventListener("mousedown", refresh);
+    sel.addEventListener("focus", refresh);
+    sel.addEventListener("change", async (event) => {
+        try {
+            event?.stopPropagation?.();
             const val = sel.value || "";
             if (val) await weapon.setFlag(MODULE_ID, FLAG_AMMO_PICK, val);
             else await weapon.unsetFlag(MODULE_ID, FLAG_AMMO_PICK);
         } catch (err) {
             console.warn("SR6-RU | не удалось сохранить выбор боеприпаса", err);
+            ui.notifications?.warn?.("SR6-RU | не удалось сохранить выбор боеприпаса — попробуйте ещё раз.");
         }
     });
 }
@@ -1002,7 +1039,7 @@ function installAmmoConfig(app, html) {
         if (!section) return;
 
         if (isWeaponGear(item) && Number(item.system?.ammocap) > 0) {
-            if (!item.actor) return;
+            if (!ammoActorOf(item)) return;
             if (root.querySelector(".sr6-ru-ammo-config")) return;
             const box = buildWeaponAmmoBox(item);
             section.appendChild(box);
@@ -1010,7 +1047,7 @@ function installAmmoConfig(app, html) {
             return;
         }
 
-        if (isAmmoGear(item) && item.actor) {
+        if (isAmmoGear(item) && ammoActorOf(item)) {
             if (root.querySelector(".sr6-ru-ammo-per")) return;
             const box = buildAmmoPerItemBox(item);
             section.appendChild(box);
