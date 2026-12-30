@@ -12,7 +12,10 @@
  *     - автобонус активных фокусов в диалоге броска (рейтинг фокуса
  *       прибавляется в поле «Модификатор», его видно и можно поправить);
  *     - качество «Сосредоточенность N» снимает штраф −2 за N поддерживаемых
- *       заклинаний/сложных форм.
+ *       заклинаний/сложных форм;
+ *     - автоучёт боеприпасов (перезарядка из инвентаря, урон от гранат);
+ *     - счётчик действий на листе персонажа игрока (сложное + простые
+ *       по кубикам физической инициативы).
  */
 
 const MODULE_ID = "sr6-ru";
@@ -91,6 +94,16 @@ Hooks.once("init", () => {
         config: true,
         type: Boolean,
         default: true
+    });
+
+    game.settings.register(MODULE_ID, "actionCounter", {
+        name: "Счётчик действий на листе персонажа",
+        hint: "На листе персонажа игрока под таблицей инициативы показывает, сколько действий у него в ходу: 1 сложное и простые (1 базовое + по 1 за каждый кубик физической инициативы). Считается по формуле системы: кубики физической инициативы + 1.",
+        scope: "world",
+        config: true,
+        type: Boolean,
+        default: true,
+        onChange: () => refreshPlayerSheets()
     });
 });
 
@@ -1040,11 +1053,83 @@ function annotateGrenadeDamage(dialog, html) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 7. Счётчик действий на листе игрока                                  */
+/* ------------------------------------------------------------------ */
+
+function pluralRu(n, one, few, many) {
+    const m10 = Math.abs(n) % 10;
+    const m100 = Math.abs(n) % 100;
+    if (m10 === 1 && m100 !== 11) return one;
+    if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+    return many;
+}
+
+// Формула системы shadowrun6-eden (actor.js _prepareDerivedAttributes):
+// dicePool = clamp(1..5, dice + diceMod) числа физической инициативы;
+// actions = dicePool + 1 (1 базовое простое + по 1 за каждый кубик).
+function initiativeDicePool(actor) {
+    const init = actor?.system?.initiative ?? {};
+    const phys = init.physical ?? {};
+    const dice = parseInt(phys.dice ?? 0, 10) || 0;
+    const diceMod = parseInt(phys.diceMod ?? 0, 10) || 0;
+    return Math.max(1, Math.min(5, dice + diceMod));
+}
+
+function actionCounts(actor) {
+    const dicePool = initiativeDicePool(actor);
+    const fromSystem = parseInt(actor?.system?.initiative?.actions, 10);
+    const minor = Number.isFinite(fromSystem) && fromSystem > 0 ? fromSystem : dicePool + 1;
+    return { dicePool, minor };
+}
+
+function buildActionCounter() {
+    const box = document.createElement("div");
+    box.className = "sr6-ru-actions";
+    box.innerHTML = `
+        <span class="sr6-ru-actions-label">Действия:</span>
+        <span class="sr6-ru-actions-value"></span>`;
+    return box;
+}
+
+function syncActionCounter(actor, box) {
+    const { dicePool, minor } = actionCounts(actor);
+    const minorWord = pluralRu(minor, "простое", "простых", "простых");
+    const value = box.querySelector(".sr6-ru-actions-value");
+    if (value) {
+        value.textContent = `1 сложное, ${minor} ${minorWord}`;
+    }
+    box.title = `1 сложное действие и ${minor} ${minorWord}: 1 базовое простое + по 1 за каждый кубик физической инициативы (кубиков: ${dicePool}). Формула системы: кубики физической инициативы + 1.`;
+}
+
+function installActionCounter(app, html) {
+    try {
+        if (!settingOn("actionCounter")) return;
+        const actor = app?.actor ?? app?.document ?? app?.object;
+        if (!actor || actor.type !== "Player") return;
+        const root = elementOf(html);
+        if (!root) return;
+        const phyDice = root.querySelector("#dataIniPhyDiceMod");
+        if (!phyDice) return;
+        const table = phyDice.closest("table");
+        if (!table) return;
+        let box = root.querySelector(".sr6-ru-actions");
+        if (!box) {
+            box = buildActionCounter();
+            table.insertAdjacentElement("afterend", box);
+        }
+        syncActionCounter(actor, box);
+    } catch (err) {
+        console.warn("SR6-RU — не удалось добавить счётчик действий", err);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Подключение                                                          */
 /* ------------------------------------------------------------------ */
 
 Hooks.on("renderShadowrun6ActorSheetPC", (app, html, data) => {
     installDrainPanel(app, html);
+    installActionCounter(app, html);
 });
 
 Hooks.on("renderSR6ItemSheet", (app, html, data) => {

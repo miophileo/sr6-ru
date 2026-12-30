@@ -302,3 +302,33 @@ body.theme-dark .sr6-ru-drain-note {
   min-height: 0;
   overflow-y: auto;
 }
+
+/* ---------- Счётчик действий на листе игрока ---------- */
+
+.sr6-ru-actions {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 450px;
+  margin: 4px 0 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(80, 140, 220, 0.12);
+  border: 1px solid rgba(80, 140, 220, 0.4);
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.sr6-ru-actions-label {
+  font-weight: 600;
+}
+
+.sr6-ru-actions-value {
+  font-variant-numeric: tabular-nums;
+}
+
+.dark .sr6-ru-actions,
+body.theme-dark .sr6-ru-actions {
+  background: rgba(30, 60, 110, 0.5);
+  border-color: rgba(110, 160, 240, 0.6);
+}
