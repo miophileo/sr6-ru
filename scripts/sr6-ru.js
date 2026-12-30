@@ -953,8 +953,6 @@ function installFocusConfig(app, html) {
 
 const FLAG_LOADED_AMMO = "loadedAmmo";
 const FLAG_AMMO_PICK = "ammoPick";
-const FLAG_AMMO_PER_ITEM = "ammoPerItem";
-const FLAG_AMMO_LOOSE = "loose";
 
 function isWeaponGear(item) {
     return item?.type === "gear" && String(item?.system?.type ?? "").toUpperCase().startsWith("WEAPON");
@@ -984,30 +982,7 @@ function ammoCountOf(item) {
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
-function ammoPerItem(item) {
-    const flag = parseInt(item?.getFlag?.(MODULE_ID, FLAG_AMMO_PER_ITEM) ?? 0, 10);
-    if (Number.isFinite(flag) && flag >= 1) return flag;
-    const text = `${normText(item?.name)} ${normText(item?.system?.description ?? "")}`;
-    if (/пачк|пачек/.test(text)) {
-        const m = text.match(/по\s*(\d+)/);
-        if (m) {
-            const n = parseInt(m[1], 10);
-            if (Number.isFinite(n) && n >= 1 && n <= 1000) return n;
-        }
-    }
-    return 1;
-}
-
-// «Россыпь» — патроны из открытой пачки сверх целых пачек (count).
-function ammoLoose(item) {
-    const n = Number(String(item?.getFlag?.(MODULE_ID, FLAG_AMMO_LOOSE) ?? 0).replace(",", "."));
-    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
-}
-
-// Всего доступно патронов: целые пачки × патронов в штуке + россыпь.
-function ammoPatronsOf(item) {
-    return ammoCountOf(item) * Math.max(1, ammoPerItem(item)) + ammoLoose(item);
-}
+// Боеприпас считается поштучно: system.count — сколько патронов (гранат) лежит в этой стопке.
 
 function bulletTypeKey(item) {
     const t = `${normText(item?.name)} ${normText(item?.system?.description ?? "")}`;
@@ -1048,57 +1023,39 @@ function reloadAmmoPlan(actor, weapon) {
     const kind = weaponAmmoKind(weapon);
     const all = actorAmmoItems(actor);
     if (!all.length) return { kind, items: [], noAmmoAtAll: true };
-    const byStock = arr => [...arr].sort((a, b) => ammoPatronsOf(b) - ammoPatronsOf(a));
+    const byStock = arr => [...arr].sort((a, b) => ammoCountOf(b) - ammoCountOf(a));
 
     const pickId = String(weapon?.getFlag?.(MODULE_ID, FLAG_AMMO_PICK) ?? "").trim();
     const picked = pickId ? all.find(it => it.id === pickId) : null;
     if (picked) {
         const cls = ammoClassOf(picked);
-        const rest = all.filter(it => it.id !== picked.id && ammoClassOf(it) === cls && ammoPatronsOf(it) > 0);
-        if (ammoPatronsOf(picked) > 0) return { kind, items: [picked, ...byStock(rest)], noAmmoAtAll: false };
+        const rest = all.filter(it => it.id !== picked.id && ammoClassOf(it) === cls && ammoCountOf(it) > 0);
+        if (ammoCountOf(picked) > 0) return { kind, items: [picked, ...byStock(rest)], noAmmoAtAll: false };
         if (rest.length) return { kind, items: byStock(rest), noAmmoAtAll: false };
         return { kind, items: [], noAmmoAtAll: false, pickedEmpty: picked.name };
     }
 
     let pool;
     if (kind === "grenade") {
-        const gren = all.filter(it => isGrenadeAmmo(it) && ammoPatronsOf(it) > 0);
+        const gren = all.filter(it => isGrenadeAmmo(it) && ammoCountOf(it) > 0);
         const mini = gren.filter(it => /мини|подствольн/.test(normText(it.name)));
         pool = mini.length ? mini : gren;
     } else {
         const loaded = String(weapon?.system?.ammoLoaded ?? "regular").toLowerCase();
         pool = all.filter(it =>
-            ammoSubtype(it) === "AMMUNITION" && ammoPatronsOf(it) > 0 && (bulletTypeKey(it) ?? "regular") === loaded
+            ammoSubtype(it) === "AMMUNITION" && ammoCountOf(it) > 0 && (bulletTypeKey(it) ?? "regular") === loaded
         );
     }
     return { kind, items: byStock(pool), noAmmoAtAll: false };
 }
 
-// Списывает ровно take патронов со стопки: сначала из россыпи (открытая пачка), потом
-// открывает следующие целые пачки — без округления до целой пачки.
+// Списывает take патронов (поштучно) из стопки: system.count — число патронов в ней.
 async function spendAmmoFromItem(item, take) {
-    const per = Math.max(1, ammoPerItem(item));
     const count = ammoCountOf(item);
-    const looseBefore = ammoLoose(item);
-    let loose = looseBefore;
-    let packs = count;
-    let rem = take;
-    const fromLoose = Math.min(loose, rem);
-    loose -= fromLoose;
-    rem -= fromLoose;
-    if (rem > 0) {
-        const openPacks = Math.min(packs, Math.ceil(rem / per));
-        packs -= openPacks;
-        loose += openPacks * per - rem;
-    }
-    await item.update({ "system.count": packs });
-    try {
-        if (loose > 0) await item.setFlag(MODULE_ID, FLAG_AMMO_LOOSE, loose);
-        else if (looseBefore > 0) await item.unsetFlag(MODULE_ID, FLAG_AMMO_LOOSE);
-    } catch (err) {
-        console.warn("SR6-RU | не удалось сохранить остаток открытой пачки", err);
-    }
-    return { packs, loose };
+    const used = Math.min(count, Math.max(0, Math.floor(Number(take) || 0)));
+    const left = count - used;
+    await item.update({ "system.count": left });
+    return left;
 }
 
 async function sr6ruReloadWeapon(actor, weapon) {
@@ -1130,7 +1087,7 @@ async function sr6ruReloadWeapon(actor, weapon) {
         return true;
     }
 
-    const totals = plan.items.map(it => ammoPatronsOf(it));
+    const totals = plan.items.map(it => ammoCountOf(it));
     const totalBefore = totals.reduce((a, b) => a + b, 0);
     let rem = need;
     let taken = 0;
@@ -1157,10 +1114,7 @@ async function sr6ruReloadWeapon(actor, weapon) {
     if (!sameType && cur > 0 && prev?.itemId) {
         try {
             const old = actorAmmoItems(actor).find(it => it.id === prev.itemId);
-            if (old) {
-                if (isGrenadeAmmo(old)) await old.update({ "system.count": ammoCountOf(old) + cur });
-                else await old.setFlag(MODULE_ID, FLAG_AMMO_LOOSE, ammoLoose(old) + cur);
-            }
+            if (old) await old.update({ "system.count": ammoCountOf(old) + cur });
         } catch (err) {
             console.warn("SR6-RU | не удалось вернуть остаток старого боеприпаса", err);
         }
@@ -1263,24 +1217,12 @@ function ammoPickOptions(weapon) {
     const actor = ammoActorOf(weapon);
     const pickId = String(weapon?.getFlag?.(MODULE_ID, FLAG_AMMO_PICK) ?? "");
     const all = actor ? actorAmmoItems(actor) : [];
-    all.sort((a, b) => ammoPatronsOf(b) - ammoPatronsOf(a));
+    all.sort((a, b) => ammoCountOf(b) - ammoCountOf(a));
     let opts = `<option value="">${all.length
         ? "Авто (по типу патронов / самый многочисленный)"
         : "Авто — боеприпасов в инвентаре не найдено"}</option>`;
     for (const it of all) {
-        const cnt = ammoCountOf(it);
-        const per = ammoPerItem(it);
-        const loose = ammoLoose(it);
-        const total = cnt * per + loose;
-        let tail;
-        if (per > 1) {
-            tail = loose > 0
-                ? `${total} шт. (${cnt} пачек + ${loose} шт.)`
-                : `${cnt} × ${per} = ${total} шт.`;
-        } else {
-            tail = `${total} шт.`;
-        }
-        opts += `<option value="${it.id}"${it.id === pickId ? " selected" : ""}>${it.name} — ${tail}</option>`;
+        opts += `<option value="${it.id}"${it.id === pickId ? " selected" : ""}>${it.name} — ${ammoCountOf(it)} шт.</option>`;
     }
     return { opts, count: all.length };
 }
@@ -1303,7 +1245,7 @@ function buildWeaponAmmoBox(weapon) {
         </div>
         ${emptyNote}
         ${loadedLine}
-        <p class="sr6-ru-ammo-note">При перезарядке (⟳) списывает этот боеприпас из инвентаря и заполняет счётчик; у гранатомёта берёт из заряженной гранаты урон и тип (ф/о). Число патронов в 1 шт. (для пачек) — на листе патрона.</p>`;
+        <p class="sr6-ru-ammo-note">При перезарядке (⟳) списывает этот боеприпас из инвентаря (по полю «Количество» у предмета-боеприпаса) и заполняет счётчик; у гранатомёта берёт из заряженной гранаты урон и тип (ф/о).</p>`;
     return box;
 }
 
@@ -1341,27 +1283,6 @@ function wireWeaponAmmoBox(weapon, box) {
     });
 }
 
-function buildAmmoPerItemBox(item) {
-    const per = ammoPerItem(item);
-    const box = document.createElement("div");
-    box.className = "sr6-ru-ammo-config";
-    const cnt = ammoCountOf(item);
-    const loose = ammoLoose(item);
-    const total = cnt * per + loose;
-    const stock = per > 1
-        ? `Остаток: ${total} патр.${loose > 0 ? ` (${cnt} пачек + ${loose} шт.)` : ` (${cnt} × ${per})`}`
-        : `Остаток: ${total} шт.`;
-    box.innerHTML = `
-        <h3>Модуль sr6-ru — боеприпас</h3>
-        <div class="form-group">
-            <label>Патронов в 1 шт.</label>
-            <input type="number" class="sr6-ru-ammo-per" min="1" step="1" value="${per}">
-        </div>
-        <p class="sr6-ru-ammo-stock">${stock}</p>
-        <p class="sr6-ru-ammo-note">Для патронов в пачках (например, «20 пачек по 10») — 10; для гранат и штучных — 1. Используется при перезарядке; недоеденные патроны открытой пачки хранятся отдельно и тоже тратятся.</p>`;
-    return box;
-}
-
 function installAmmoConfig(app, html) {
     try {
         if (!settingOn("ammoTracking")) return;
@@ -1382,22 +1303,6 @@ function installAmmoConfig(app, html) {
             return;
         }
 
-        if (isAmmoGear(item) && ammoActorOf(item)) {
-            if (root.querySelector(".sr6-ru-ammo-per")) return;
-            const box = buildAmmoPerItemBox(item);
-            section.appendChild(box);
-            const input = box.querySelector(".sr6-ru-ammo-per");
-            input?.addEventListener("change", async () => {
-                try {
-                    const n = clampInt(input.value, 1, 10000);
-                    input.value = String(n);
-                    if (n === 1) await item.unsetFlag(MODULE_ID, FLAG_AMMO_PER_ITEM);
-                    else await item.setFlag(MODULE_ID, FLAG_AMMO_PER_ITEM, n);
-                } catch (err) {
-                    console.warn("SR6-RU | не удалось сохранить число патронов в единице", err);
-                }
-            });
-        }
     } catch (err) {
         console.warn("SR6-RU | не удалось добавить блок боеприпаса на лист предмета", err);
     }

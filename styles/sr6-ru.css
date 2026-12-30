@@ -200,14 +200,9 @@ body.theme-dark .sr6-ru-drain-note {
   flex: 0 0 130px;
 }
 
-.sr6-ru-ammo-config .form-group select,
-.sr6-ru-ammo-config .form-group input[type="number"] {
+.sr6-ru-ammo-config .form-group select {
   flex: 1 1 auto;
   height: 22px;
-}
-
-.sr6-ru-ammo-config .sr6-ru-ammo-per {
-  flex: 0 0 80px;
 }
 
 .sr6-ru-ammo-current {
