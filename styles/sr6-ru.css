@@ -227,38 +227,38 @@ body.theme-dark .sr6-ru-drain-note {
    (--tablehead-background), а Foundry полосит строки серым. В журналах это
    выглядит чужеродно, особенно в тёмной теме — выравниваем под тему. */
 
-:is(.journal-page-content, .journal-entry-pages) table {
+table.sr6-ru-rules {
   border-collapse: collapse;
   background: transparent;
 }
 
-:is(.journal-page-content, .journal-entry-pages) table th {
+table.sr6-ru-rules th {
   color: inherit;
   background-color: rgba(128, 128, 128, 0.22);
   text-shadow: none;
   border: 1px solid rgba(128, 128, 128, 0.35);
 }
 
-:is(.journal-page-content, .journal-entry-pages) table thead {
+table.sr6-ru-rules thead {
   background-color: transparent;
 }
 
-:is(.journal-page-content, .journal-entry-pages) table td {
+table.sr6-ru-rules td {
   color: inherit;
   background-color: transparent;
   border: 1px solid rgba(128, 128, 128, 0.3);
   vertical-align: top;
 }
 
-:is(.journal-page-content, .journal-entry-pages) table tbody tr {
+table.sr6-ru-rules tbody tr {
   background-color: transparent;
 }
 
-:is(.journal-page-content, .journal-entry-pages) table tbody tr:nth-child(odd) {
+table.sr6-ru-rules tbody tr:nth-child(odd) {
   background-color: transparent;
 }
 
-:is(.journal-page-content, .journal-entry-pages) table tbody tr:nth-child(even) {
+table.sr6-ru-rules tbody tr:nth-child(even) {
   background-color: rgba(128, 128, 128, 0.07);
 }
 
@@ -268,14 +268,14 @@ body.theme-dark .sr6-ru-drain-note {
    min-height (92px), и её содержимое (HUD: монитор матрицы, беспроводное
    подключение, боезапас, сетевой экран) вылезало поверх таблиц «Урон» /
    «Навык». Не даём шапке сжиматься, а прокрутку отдаём телу листа. */
-.shadowrun6.sheet.item .item-sheet-header {
+.shadowrun6.sheet.item.sr6-ru-layout .item-sheet-header {
   flex: 0 0 auto;
   min-height: 92px;
   height: auto;
   overflow: visible;
 }
 
-.shadowrun6.sheet.item .sheet-body {
+.shadowrun6.sheet.item.sr6-ru-layout .sheet-body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;

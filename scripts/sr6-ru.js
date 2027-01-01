@@ -37,19 +37,26 @@ const SPELL_CATEGORY_LABELS = {
 /* Настройки модуля                                                    */
 /* ------------------------------------------------------------------ */
 
-function settingOn(key) {
+function readSetting(key) {
     try {
-        return game.settings.get(MODULE_ID, key) !== false;
+        if (game.system?.id === "shadowrun6-eden") return game.settings.get(MODULE_ID, key);
     } catch (err) {
-        return true;
+        console.warn("SR6-RU | не удалось прочитать настройку", key, err);
     }
+}
+
+function settingOn(key) {
+    return readSetting(key) === true;
 }
 
 function refreshPlayerSheets() {
     try {
-        for (const win of Object.values(ui.windows ?? {})) {
+        const apps = globalThis.foundry?.applications?.instances;
+        const windows = new Set([...Object.values(ui.windows ?? {}), ...(apps?.values?.() ?? [])]);
+        for (const win of windows) {
             const actor = win?.actor ?? win?.document;
-            if (actor?.type === "Player" && win?.constructor?.name === "Shadowrun6ActorSheetPC") {
+            if ((actor?.type === "Player" && win?.constructor?.name === "Shadowrun6ActorSheetPC")
+                || win?.constructor?.name === "SR6ItemSheet") {
                 win.render(false);
             }
         }
@@ -59,6 +66,19 @@ function refreshPlayerSheets() {
 }
 
 Hooks.once("init", () => {
+    if (game.system?.id !== "shadowrun6-eden") return;
+    game.settings.register(MODULE_ID, "freeReload", {
+        name: "Свободная перезарядка без запасов",
+        hint: "Разрешить штатное пополнение магазина, только если в инвентаре вообще нет боеприпасов и не выбрана стопка.",
+        scope: "world", config: true, type: Boolean, default: false,
+        onChange: refreshPlayerSheets
+    });
+    game.settings.register(MODULE_ID, "itemSheetLayout", {
+        name: "Исправить прокрутку листов предметов",
+        hint: "Закрепить шапку и прокручивать тело листа системы.",
+        scope: "world", config: true, type: Boolean, default: false,
+        onChange: refreshPlayerSheets
+    });
     game.settings.register(MODULE_ID, "drainTracking", {
         name: "Учёт урона от истощения на листе персонажа",
         hint: "На листе персонажа игрока добавляет поля «из них от истощения» рядом со счётчиками Оглушения и Физического и подсвечивает оранжевым ячейки, пришедшие от истощения (магия, аптечка и первая помощь их не снимают).",
@@ -75,7 +95,8 @@ Hooks.once("init", () => {
         scope: "world",
         config: true,
         type: Boolean,
-        default: true
+        default: true,
+        onChange: refreshPlayerSheets
     });
 
     game.settings.register(MODULE_ID, "focusedConcentration", {
@@ -84,7 +105,8 @@ Hooks.once("init", () => {
         scope: "world",
         config: true,
         type: Boolean,
-        default: true
+        default: true,
+        onChange: refreshPlayerSheets
     });
 
     game.settings.register(MODULE_ID, "ammoTracking", {
@@ -93,7 +115,8 @@ Hooks.once("init", () => {
         scope: "world",
         config: true,
         type: Boolean,
-        default: true
+        default: true,
+        onChange: refreshPlayerSheets
     });
 
     game.settings.register(MODULE_ID, "actionCounter", {
@@ -112,7 +135,8 @@ Hooks.once("init", () => {
         scope: "world",
         config: true,
         type: Boolean,
-        default: true
+        default: true,
+        onChange: refreshPlayerSheets
     });
 });
 
@@ -177,14 +201,13 @@ function focusedConcentrationLevel(actor) {
         if (item?.type !== "quality") continue;
         const name = normText(item.name);
         if (!/сосредоточенност|focused concentration/.test(name)) continue;
-        let level = Number(item.system?.level);
-        if (!Number.isFinite(level) || level <= 0) {
-            const m = name.match(/(\d+)/);
-            level = m ? parseInt(m[1], 10) : 1;
-        }
-        if (level > 0) total += level;
+        const rank = item.getFlag?.(MODULE_ID, "focusRank");
+        const old = item.system?.level;
+        const named = Number(name.match(/(?:^|\s)([1-3])\s*$/)?.[1]);
+        const valid = n => Number.isInteger(n) && n >= 1 && n <= 3;
+        total += valid(rank) ? rank : valid(named) ? named : valid(old) ? old : 1;
     }
-    return total;
+    return Math.min(3, total);
 }
 
 function patchActorSustainedModifier() {
@@ -196,6 +219,7 @@ function patchActorSustainedModifier() {
         return;
     }
     cls.prototype.getSustainedModifier = function (...args) {
+        if (typeof this.items?.forEach !== "function") return 0;
         const base = orig.apply(this, args);
         if (!settingOn("focusedConcentration")) return base;
         try {
@@ -307,23 +331,25 @@ function watchDrainBoxes(root, actor) {
     }
 }
 
-function syncDrainPanel(actor, root, panel) {
+// preUpdateActor выполняется у инициатора: метка уменьшается в том же обновлении.
+Hooks.on("preUpdateActor", (actor, change) => {
+    if (!settingOn("drainTracking") || !actor.isOwner || actor.type !== "Player") return;
+    const flags = getDrainFlags(actor);
+    for (const [key, path] of [["stun", "stun"], ["phys", "physical"]]) {
+        const dmg = change.system?.[path]?.dmg ?? change["system." + path + ".dmg"];
+        if (dmg == null || !flags.on || !(flags[key] > Number(dmg))) continue;
+        foundry.utils.setProperty(change, "flags.sr6-ru.drain." + key, clampInt(dmg, 0));
+    }
+});
+
+function syncDrainPanel(actor, root, panel, editable = false) {
+    const canEdit = !!actor.isOwner && editable;
     const flags = getDrainFlags(actor);
     const stun = monitorInfo(actor, "stun");
     const phys = monitorInfo(actor, "phys");
 
-    // если урон вылечили ниже отметки об истощении — подрезаем сохранённое значение,
-    // иначе при следующем росте урона старое число «всплыло» бы снова
-    let valueStun = flags.stun;
-    let valuePhys = flags.phys;
-    if (flags.on) {
-        valueStun = Math.min(flags.stun, stun.dmg);
-        valuePhys = Math.min(flags.phys, phys.dmg);
-        if (valueStun !== flags.stun || valuePhys !== flags.phys) {
-            actor.setFlag(MODULE_ID, FLAG_DRAIN, { stun: valueStun, phys: valuePhys, on: true })
-                .catch(err => console.warn("SR6-RU | не удалось сохранить урон от истощения", err));
-        }
-    }
+    const valueStun = Math.min(flags.stun, stun.dmg);
+    const valuePhys = Math.min(flags.phys, phys.dmg);
 
     panel.classList.toggle("sr6-ru-drain-off", !flags.on);
     if (actor.id && DRAIN_UI_OPEN.has(actor.id)) panel.open = true;
@@ -335,14 +361,17 @@ function syncDrainPanel(actor, root, panel) {
             : "выкл";
     }
     const onBox = panel.querySelector(".sr6-ru-drain-on");
-    if (onBox) onBox.checked = flags.on;
+    if (onBox) {
+        onBox.checked = flags.on;
+        onBox.disabled = !canEdit || !isGmUser();
+    }
 
     for (const [key, info, value] of [["stun", stun, valueStun], ["phys", phys, valuePhys]]) {
         const input = panel.querySelector(`.sr6-ru-drain-input[data-monitor="${key}"]`);
         if (input) {
             input.max = String(info.dmg);
             input.value = String(value);
-            input.disabled = !flags.on;
+            input.disabled = !canEdit || !flags.on;
         }
         const count = panel.querySelector(`[data-monitor-count="${key}"]`);
         if (count) count.textContent = `${info.dmg}/${info.max}`;
@@ -354,6 +383,7 @@ function bindDrainPanel(actor, root, panel) {
     for (const input of panel.querySelectorAll(".sr6-ru-drain-input")) {
         input.addEventListener("change", async () => {
             try {
+                if (input.disabled || !actor.isOwner || !getDrainFlags(actor).on) return;
                 const stun = monitorInfo(actor, "stun");
                 const phys = monitorInfo(actor, "phys");
                 const stunInput = panel.querySelector('.sr6-ru-drain-input[data-monitor="stun"]');
@@ -375,6 +405,7 @@ function bindDrainPanel(actor, root, panel) {
     const onBox = panel.querySelector(".sr6-ru-drain-on");
     if (onBox) {
         onBox.addEventListener("change", async () => {
+            if (onBox.disabled || !actor.isOwner || !isGmUser()) return;
             try {
                 const flags = getDrainFlags(actor);
                 const stun = monitorInfo(actor, "stun");
@@ -425,7 +456,7 @@ function installDrainPanel(app, html) {
             host.insertAdjacentElement("afterend", panel);
             bindDrainPanel(actor, root, panel);
         }
-        syncDrainPanel(actor, root, panel);
+        syncDrainPanel(actor, root, panel, app.isEditable === true);
         watchDrainBoxes(root, actor);
     } catch (err) {
         console.warn("SR6-RU — не удалось добавить панель истощения", err);
@@ -437,44 +468,41 @@ function installDrainPanel(app, html) {
 /* ------------------------------------------------------------------ */
 
 function spellNamesMatch(a, b) {
-    const x = normText(a).replace(/\s+/g, " ").trim();
-    const y = normText(b).replace(/\s+/g, " ").trim();
-    if (!x || !y) return false;
-    if (x === y || x.includes(y) || y.includes(x)) return true;
-    // «Исцелению» (дательный падеж из описания) ↔ «Исцеление»
-    const n = Math.min(x.length, y.length) - 2;
-    return n >= 4 && x.slice(0, n) === y.slice(0, n);
+    return !!normText(a) && normText(a) === normText(b);
 }
 
 function categoryFromText(text) {
     const t = normText(text);
-    if (/боев|combat/.test(t)) return "combat";
-    if (/иллюз|illusion/.test(t)) return "illusion";
-    if (/здоров|исцел|health/.test(t)) return "health";
-    if (/обнаруж|detection/.test(t)) return "detection";
-    if (/управлен|manipulat/.test(t)) return "manipulation";
-    return null;
+    const matches = [
+        ["combat", /боев|combat/], ["illusion", /иллюз|illusion/],
+        ["health", /здоров|исцел|health/], ["detection", /обнаруж|detection/],
+        ["manipulation", /управлен|manipulat/]
+    ].filter(([, re]) => re.test(t));
+    return matches.length === 1 ? matches[0][0] : null;
 }
 
 function inferFocusTarget(item) {
     const name = normText(item.name);
     const desc = normText(item.system?.description);
-    const both = `${name} ${desc}`;
-
-    if (/фокус силы|power focus|фокус мощи/.test(both)) return { kind: "magic" };
-    if (/фокус духа|spirit focus/.test(both)) return { kind: "conjuring" };
+    const category = categoryFromText(name.match(/\(([^)]+)\)/)?.[1]);
+    if (category) return { kind: "category", category };
+    const both = name + " " + desc;
+    if (/фокус силы|power focus|фокус мощи/.test(name)) return { kind: "magic" };
+    if (/фокус духа|spirit focus/.test(name)) return { kind: "conjuring" };
     if (/заклинательный источник|spell focus|spellcasting focus/.test(both)) {
-        // конкретное заклинание в кавычках в описании: «Исцеление» / «Исцелению»
-        const m = desc.match(/[«"]([^»"]+)[»"]/);
-        if (m && m[1]) return { kind: "spell", spell: m[1] };
-        const paren = String(item.name ?? "").match(/\(([^)]+)\)/);
-        const cat = categoryFromText(paren?.[1] ?? "") || categoryFromText(desc);
-        if (cat) return { kind: "category", category: cat };
-        return { kind: "none" };
+        const quotes = [...both.matchAll(/[«"]([^»"]+)[»"]/g)];
+        if (quotes.length) {
+            if (quotes.length !== 1 || !/(?:^|\s)(?:к|для|заклинани[еяю]|источник)\s*$/.test(both.slice(0, quotes[0].index))) {
+                return { kind: "none" };
+            }
+            return { kind: "spell", spell: quotes[0][1].replace(/ию$/, "ие") };
+        }
+    } else {
+        if (/фокус силы|power focus|фокус мощи/.test(desc)) return { kind: "magic" };
+        if (/фокус духа|spirit focus/.test(desc)) return { kind: "conjuring" };
     }
     const cat = categoryFromText(desc);
-    if (cat) return { kind: "category", category: cat };
-    return { kind: "none" };
+    return cat ? { kind: "category", category: cat } : { kind: "none" };
 }
 
 function resolveFocusTarget(item) {
@@ -489,7 +517,7 @@ function resolveFocusTarget(item) {
         return { kind, category: cfg.category || inferFocusTarget(item).category || null };
     }
     if (kind === "spell") {
-        return { kind, spell: cfg.spell || inferFocusTarget(item).spell || "" };
+        return { kind, spell: cfg.spell || "" };
     }
     return { kind };
 }
@@ -559,7 +587,7 @@ function computeFocusBonus(actor, prepared) {
 
 function applyFocusBonusToDialog(dialog, html) {
     if (!settingOn("focusAuto")) return;
-    if (!dialog || dialog._sr6ruFocusApplied) return;
+    if (!dialog) return;
     const actor = dialog.actor ?? dialog.options?.actor;
     const prepared = dialog.prepared ?? dialog.options?.prepared;
     if (!actor || !prepared) return;
@@ -576,10 +604,14 @@ function applyFocusBonusToDialog(dialog, html) {
     }
 
     const cur = parseInt(input.value, 10) || 0;
-    const next = cur + total;
+    const prior = dialog._sr6ruFocus;
+    if (prior?.input === input) return;
+    // Старый узел хранит и последнюю ручную правку, даже после замены формы.
+    const base = prior ? (parseInt(prior.input.value, 10) || 0) - prior.total : cur;
+    const next = base + total;
     input.value = String(next);
     dialog.modifier = next;
-    dialog._sr6ruFocusApplied = true;
+    dialog._sr6ruFocus = { input, base, next, total };
 
     try {
         if (typeof dialog._updateDicePool === "function") dialog._updateDicePool();
@@ -604,7 +636,8 @@ const QUALITY_EDGE_RULES = [
         label: "Закалённость",
         names: ["закаленность"],
         test: (prepared) => prepared?.rollType === "soak"
-            && (prepared?.soakType === "damage_phys" || prepared?.soakType === "damage_stun"),
+            && (prepared?.soakType === "damage_phys" || prepared?.soakType === "damage_stun"
+                || (!prepared.soakType && dialogDefenseId(prepared) === "damage_physical")),
         bonus: 1
     },
     {
@@ -626,7 +659,7 @@ const QUALITY_EDGE_RULES = [
     {
         label: "Устойчивость к токсинам",
         names: ["устойчивость к токсинам"],
-        test: (prepared) => dialogDefenseId(prepared) === "toxin",
+        test: (prepared) => ["toxin", "toxins"].includes(dialogDefenseId(prepared)),
         bonus: 1
     },
     {
@@ -645,15 +678,16 @@ function localizedOrEmpty(key) {
     }
 }
 
-// Как система выбирает проверку: defendWith (боевой поток) или подпись
+// Как система выбирает проверку: defendedWith (только защитник) или подпись
 // кнопки «Защита от…» на листе (actionText = shadowrun6.defense.<id>).
 function dialogDefenseId(prepared) {
-    const dw = String(prepared?.defendedWith ?? prepared?.defendWith ?? "").toLowerCase();
+    const dw = String(prepared?.defendedWith ?? "").toLowerCase();
     if (dw) return dw;
+    if (prepared?.rollType === "spell" || prepared?.rollType === "ritual") return "";
     const action = String(prepared?.actionText ?? "").trim();
     const check = String(prepared?.checkText ?? "").trim();
     if (!action && !check) return "";
-    const ids = ["spells_direct", "spells_indirect", "spells_other", "toxin", "physical", "astral", "damage_physical", "damage_astral"];
+    const ids = ["spells_direct", "spells_indirect", "spells_other", "toxin", "toxins", "physical", "astral", "damage_physical", "damage_astral"];
     for (const id of ids) {
         const label = localizedOrEmpty("shadowrun6.defense." + id);
         if (label && (action === label || check === label)) return id;
@@ -661,9 +695,13 @@ function dialogDefenseId(prepared) {
     return "";
 }
 
+function attributeId(path) {
+    return String(path ?? "").toLowerCase().replace(/^(system\.)?attributes\./, "").replace(/\.pool$/, "");
+}
+
 function skillAttributeId(prepared) {
     if (prepared?.attrib) {
-        return String(prepared.attrib).toLowerCase().replace(/^attributes\./, "");
+        return attributeId(prepared.attrib);
     }
     const skillId = prepared?.skillId;
     if (skillId) {
@@ -679,7 +717,7 @@ function skillAttributeId(prepared) {
 
 function isLogicTest(prepared) {
     if (String(prepared?.rollType ?? "") === "soak") return false;
-    const tested = String(prepared?.attributeTested ?? "").toLowerCase();
+    const tested = attributeId(prepared?.attributeTested);
     if (tested === "logic" || tested === "log") return true;
     const attrib = skillAttributeId(prepared);
     if (attrib === "log" || attrib === "logic") return true;
@@ -729,12 +767,12 @@ function applyQualityEdgeBonus(dialog) {
     const prepared = dialog?.prepared ?? dialog?.options?.prepared;
     const res = dialog?.dialogResult;
     const actor = dialog?.actor ?? dialog?.options?.actor;
-    if (!prepared || !res || !actor || res.noEdgeGain) return;
+    if (!prepared || !res || !actor?.system?.edge || res.noEdgeGain) return;
 
     const bonuses = qualityEdgeBonuses(actor, prepared);
-    if (!bonuses.length) return;
+    if (!bonuses.length && !dialog._sr6ruHadBonus) return;
+    dialog._sr6ruHadBonus = !!bonuses.length;
     const total = bonuses.reduce((sum, b) => sum + b.bonus, 0);
-    if (!total) return;
 
     const actorData = actor.system ?? actor.data?.data ?? {};
     const edgeValue = Number(actorData.edge?.value ?? 0) || 0;
@@ -758,11 +796,15 @@ function applyQualityEdgeBonus(dialog) {
         }
     }
 
-    let edgePlayer = Number(res.edgePlayer ?? 0) || 0;
+    const base = dialog._sr6ruEdgeBase ??= Number(res.edgePlayer ?? 0) || 0;
+    let edgePlayer = base;
     edgePlayer = Math.min(edgePlayer + total, max);
     if (edgeValue + edgePlayer > maxEdge) {
         edgePlayer = Math.max(0, maxEdge - edgeValue);
     }
+    const delta = Math.max(0, edgePlayer - base);
+    const note = total ? "Качество: " + bonuses.map(b => b.label).join(", ") + " +" + delta
+        + (delta < total ? " (лимит)" : "") : "";
     res.edgePlayer = edgePlayer;
     dialog.edge = Math.min(maxEdge, edgeValue + edgePlayer);
 
@@ -771,13 +813,11 @@ function applyQualityEdgeBonus(dialog) {
     const poolLabel = root.querySelector("label[name='edgePool']") ?? root.getElementsByClassName("edge-value")[0];
     if (poolLabel) {
         poolLabel.innerText = String(dialog.edge);
-        const note = "Качество: " + bonuses.map((b) => `${b.label} +${b.bonus}`).join(", ");
-        if (!poolLabel.dataset.sr6ruBaseTitle) {
+
+        if (!("sr6ruBaseTitle" in poolLabel.dataset)) {
             poolLabel.dataset.sr6ruBaseTitle = poolLabel.title || "";
         }
-        poolLabel.title = poolLabel.dataset.sr6ruBaseTitle
-            ? poolLabel.dataset.sr6ruBaseTitle + "\n" + note
-            : note;
+        poolLabel.title = [poolLabel.dataset.sr6ruBaseTitle, note].filter(Boolean).join("\n");
     }
     try {
         if (typeof dialog._updateEdgeBoosts === "function") {
@@ -790,8 +830,12 @@ function applyQualityEdgeBonus(dialog) {
     try {
         const label = root.querySelector("#edgeLabel");
         if (label) {
-            const note = "Качество: " + bonuses.map((b) => `${b.label} +${b.bonus}`).join(", ");
-            label.innerText = (label.innerText ? label.innerText + " · " : "") + note;
+
+            const text = label.innerText ?? "";
+            if (text !== dialog._sr6ruLabel) dialog._sr6ruBaseLabel = text;
+            const prefix = delta && !base && !res.edgeTarget ? "" : dialog._sr6ruBaseLabel;
+            label.innerText = dialog._sr6ruLabel = [prefix, note].filter(Boolean).join(" · ");
+            res.edge_message = label.innerText;
         }
     } catch (err) {
         /* подписи нет в этой версии шаблона */
@@ -808,6 +852,40 @@ async function patchRollDialog() {
             return;
         }
         if (RollDialog.prototype.__sr6ruPatched) return;
+        const proto = RollDialog.prototype;
+        const changeAmmo = proto._onAmmoChange;
+        if (changeAmmo) proto._onAmmoChange = function (event) {
+            if (!settingOn("ammoTracking")) return changeAmmo.call(this, event);
+            if (event?.currentTarget) event.currentTarget.value = this.prepared.item.system.ammoLoaded;
+        };
+        const changeAttrib = proto._onAttribChange;
+        if (changeAttrib) proto._onAttribChange = function (event) {
+            const result = changeAttrib.call(this, event);
+            if (settingOn("qualityEdge") && this.actor?.system?.edge) {
+                if (this.prepared.useAttributeMod && this.prepared.rollType !== "skill") {
+                    this.prepared.attrib = event?.currentTarget?.value ?? "";
+                }
+                this._onCalcEdge?.(event);
+            }
+            return result;
+        };
+        // В 4.0.11 система ищет #modifier глобально. При двух окнах считаем
+        // тем же способом, но читаем и обновляем только свою форму.
+        const updatePool = proto._updateDicePool;
+        if (updatePool) proto._updateDicePool = function (...args) {
+            const root = this.html?.[0];
+            const input = root?.querySelector("#modifier");
+            if (!this._sr6ruFocus || !input || document.querySelectorAll("#modifier").length < 2) {
+                return updatePool.apply(this, args);
+            }
+            this.modifier = parseInt(input.value, 10) || 0;
+            const wound = root.querySelector("#useWoundModifier")?.checked ? this.actor.getWoundModifier() : 0;
+            const sustain = root.querySelector("#useSustainedSpellModifier")?.checked ? this.actor.getSustainedModifier() : 0;
+            this.prepared.calcPool = Math.max(0, this.prepared.pool + this.modifier - wound - sustain);
+            this.prepared.checkHardDiceCap?.();
+            const label = root.querySelector("label[name='dicePool']");
+            if (label) label.innerText = String(this.prepared.calcPool);
+        };
         const orig = RollDialog.prototype.activateListeners;
         if (typeof orig !== "function") {
             console.warn("SR6-RU | activateListeners не найден в RollDialog");
@@ -815,6 +893,13 @@ async function patchRollDialog() {
         }
         RollDialog.prototype.activateListeners = function (html) {
             const result = orig.call(this, html);
+            if (settingOn("ammoTracking") && this.prepared?.rollType === "weapon") {
+                const select = elementOf(html)?.querySelector("select[name='ammoLoaded']");
+                if (select) {
+                    select.disabled = true;
+                    select.title = "Меняйте боеприпас перезарядкой на листе оружия";
+                }
+            }
             try {
                 applyFocusBonusToDialog(this, html);
             } catch (err) {
@@ -831,6 +916,7 @@ async function patchRollDialog() {
         if (typeof origCalcEdge === "function") {
             RollDialog.prototype._onCalcEdge = function (event) {
                 const result = origCalcEdge.call(this, event);
+                this._sr6ruEdgeBase = Number(this.dialogResult?.edgePlayer) || 0;
                 try {
                     applyQualityEdgeBonus(this);
                 } catch (err) {
@@ -890,7 +976,7 @@ function buildFocusConfig(item) {
             <label>Название заклинания</label>
             <input type="text" class="sr6-ru-focus-spell" value="${spell.replace(/"/g, "&quot;")}" placeholder="например, Исцеление">
         </div>
-        <p class="sr6-ru-focus-note">При автозадаче «Заклинательный источник (…), Мощь N» получает категорию из скобок или описание; кавычки «…» в описании задают конкретное заклинание. Бонус идёт в поле «Модификатор» диалога броска. К сопротивлению истощению он пока не применяется автоматически.</p>`;
+        <p class="sr6-ru-focus-note">В авто приоритет у категории в скобках. Если цель неоднозначна, выберите категорию или укажите точное название заклинания вручную. Бонус идёт в поле «Модификатор», но не к сопротивлению истощению.</p>`;
     box.querySelector(".sr6-ru-focus-kind").value = kind;
     return box;
 }
@@ -912,11 +998,11 @@ function wireFocusConfig(item, box) {
 
     const save = async () => {
         try {
-            await item.setFlag(MODULE_ID, FLAG_FOCUS_ACTIVE, !!activeEl.checked);
-            await item.setFlag(MODULE_ID, FLAG_FOCUS_CONFIG, {
-                kind: kindEl.value,
-                category: catEl.value,
-                spell: spellEl.value.trim()
+            await item.update({
+                [`flags.${MODULE_ID}.${FLAG_FOCUS_ACTIVE}`]: !!activeEl.checked,
+                [`flags.${MODULE_ID}.${FLAG_FOCUS_CONFIG}`]: {
+                    kind: kindEl.value, category: catEl.value, spell: spellEl.value.trim()
+                }
             });
         } catch (err) {
             console.warn("SR6-RU | не удалось сохранить настройки фокуса", err);
@@ -931,6 +1017,7 @@ function wireFocusConfig(item, box) {
 
 function installFocusConfig(app, html) {
     try {
+        if (!settingOn("focusAuto")) return;
         const item = app?.item ?? app?.document ?? app?.object;
         if (!item || item.type !== "focus") return;
         if (app?.isEditable === false || item.isOwner === false) return;
@@ -966,243 +1053,288 @@ function ammoSubtype(item) {
     return String(item?.system?.subtype ?? "").toUpperCase();
 }
 
-function isGrenadeAmmo(item) {
-    return isAmmoGear(item) && ammoSubtype(item) === "GRENADES";
-}
+// Сначала проверяем класс оружия, затем вид боеприпаса. Неизвестное
+// название не превращается в обычную пулю.
+const BULLET_GROUPS = {
+    PISTOLS_LIGHT: "light", MACHINE_PISTOLS: "light", HOLDOUTS: "light",
+    PISTOLS_HEAVY: "heavy", SUBMACHINE_GUNS: "heavy",
+    RIFLE_ASSAULT: "rifle", RIFLE_HUNTING: "rifle", RIFLE_SNIPER: "rifle",
+    SHOTGUNS: "shotgun", LMG: "mg", MMG: "mg", HMG: "mg"
+};
+const BULLET_KEYS = new Set(["regular", "apds", "explosive", "flechette", "gel", "sticknshock"]);
 
 function weaponAmmoKind(weapon) {
-    const subtype = String(weapon?.system?.subtype ?? "").toUpperCase();
-    const name = normText(weapon?.name);
-    if (subtype === "LAUNCHERS" || /гранатомет|подствольн|launcher/.test(name)) return "grenade";
-    return "bullet";
+    const sub = ammoSubtype(weapon);
+    if (Object.hasOwn(BULLET_GROUPS, sub)) return "bullet";
+    if (sub === "LAUNCHERS") {
+        const def = normText(weapon.system.dmgDef);
+        if (/ракет|rocket|missile/.test(def)) return "rocket";
+        if (/гранат|grenade/.test(def + " " + normText(weapon.name))) return "grenade";
+    }
+    if (sub === "OTHER_SPECIAL") {
+        if (/дарт|dart/.test(normText(weapon.name))) return "dart";
+        if (/сквирт|squirt/.test(normText(weapon.name))) return "dmso";
+    }
+    return ({ TASERS: "taser", ASSAULT_CANNON: "cannon", BOWS: "arrow", CROSSBOWS: "bolt" })[sub] ?? null;
 }
 
 function ammoCountOf(item) {
-    const n = Number(String(item?.system?.count ?? 0).replace(",", "."));
-    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    const n = Number(item?.system?.count);
+    return Number.isSafeInteger(n) && n > 0 ? n : 0;
 }
 
-// Боеприпас считается поштучно: system.count — сколько патронов (гранат) лежит в этой стопке.
+function bulletGroup(name) {
+    if (!/^патроны \(/.test(name)) return "";
+    if (/дробовик/.test(name)) return "shotgun";
+    if (/винтовка/.test(name)) return "rifle";
+    if (/тяжелый пистолет|пистолет-пулемет/.test(name)) return "heavy";
+    if (/карманный|легкий|автоматический пистолет/.test(name)) return "light";
+    if (/пулемет/.test(name)) return "mg";
+    return "";
+}
 
 function bulletTypeKey(item) {
-    const t = `${normText(item?.name)} ${normText(item?.system?.description ?? "")}`;
-    if (/пбо|бронебой|apds/.test(t)) return "apds";
-    if (/взрывн|explosive/.test(t)) return "explosive";
+    const t = normText(item?.name);
+    if (/пбоп|бронебой|apds/.test(t)) return "apds";
+    if (/взрывные патроны|explosive/.test(t)) return "explosive";
     if (/стреловид|flechette/.test(t)) return "flechette";
-    if (/гелев|gel/.test(t)) return "gel";
-    if (/электрошок|шок|sticknshock/.test(t)) return "sticknshock";
-    if (/обычн|regular/.test(t)) return "regular";
+    if (/гелев|gel rounds/.test(t)) return "gel";
+    if (/электрошок|stick.?n.?shock/.test(t)) return "sticknshock";
+    if (/обычные патроны|regular|безгильзовые патроны/.test(t) || bulletGroup(t)) return "regular";
     return null;
 }
 
-function actorAmmoItems(actor) {
-    const items = actor?.items;
-    if (!items || typeof items[Symbol.iterator] !== "function") return [];
-    return [...items].filter(isAmmoGear);
+function projectileClass(kind, name, profile) {
+    return kind + ":" + JSON.stringify([normText(name), normText(profile.dmgDef), Number(profile.dmg) || 0, !!profile.stun]);
 }
 
-// Класс боеприпаса: тип пули (обычные/взрывные/ПБОП…) или название гранаты.
 function ammoClassOf(item) {
-    if (!item) return "";
-    if (isGrenadeAmmo(item)) return "grenade:" + normText(item.name);
-    return "bullet:" + (bulletTypeKey(item) ?? "regular");
+    if (!isAmmoGear(item)) return "";
+    const name = normText(item.name);
+    switch (ammoSubtype(item)) {
+        case "GRENADES": return projectileClass("grenade", name, item.system);
+        case "ROCKETS": case "MISSILES": return projectileClass("rocket", name, item.system);
+        case "BOWS": return "arrow:" + name;
+        case "CROSSBOWS": return "bolt:" + name;
+        case "AMMUNITION": {
+            if (/шокер/.test(name)) return "taser:regular";
+            if (/инъекционн.*дротик/.test(name)) return "dart:regular";
+            if (/дмсо/.test(name)) return "dmso:regular";
+            if (/штурмовые патроны|штурмовая пушка/.test(name)) return "cannon:regular";
+            if (/безгильзовые патроны/.test(name)) return "bullet:caseless";
+            const key = bulletTypeKey(item);
+            return key ? "bullet:" + key : "";
+        }
+        default: return "";
+    }
 }
 
-// Класс заряженного ранее боеприпаса по флагу оружия (старый флаг без ammoClass — по имени).
+function compatibleAmmo(weapon, item) {
+    const kind = weaponAmmoKind(weapon);
+    if (!kind || !ammoClassOf(item).startsWith(kind + ":")) return false;
+    const group = bulletGroup(normText(item.name));
+    return !group || group === BULLET_GROUPS[ammoSubtype(weapon)];
+}
+
 function loadedAmmoClass(weapon) {
-    const prev = weapon?.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO) ?? null;
-    if (!prev) return null;
-    if (prev.ammoClass) return String(prev.ammoClass);
-    if (String(prev.dmgDef ?? "").trim() || Number(prev.dmg) > 0) return "grenade:" + normText(prev.name);
-    return "bullet:" + (bulletTypeKey({ name: prev.name }) ?? "regular");
+    const prev = weapon.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO);
+    if (prev?.ammoClass?.startsWith("grenade:") && !prev.ammoClass.startsWith("grenade:[")) {
+        return projectileClass("grenade", prev.name, prev);
+    }
+    if (prev?.ammoClass) return prev.ammoClass;
+    if (prev?.name) {
+        if (/гранат|grenade/.test(normText(prev.name))) return projectileClass("grenade", prev.name, prev);
+        const key = bulletTypeKey(prev);
+        return key ? "bullet:" + key : null;
+    }
+    const type = weapon.system.ammoLoaded;
+    return weaponAmmoKind(weapon) === "bullet" && BULLET_KEYS.has(type) ? "bullet:" + type : null;
 }
 
-// План перезарядки: подходящие стопки боеприпаса по убыванию остатка.
-// Один тип патронов может лежать несколькими стопками (например, по 10 шт. из компендиума).
+function actorAmmoItems(actor) {
+    return [...(actor?.items ?? [])].filter(isAmmoGear);
+}
+
 function reloadAmmoPlan(actor, weapon) {
     const kind = weaponAmmoKind(weapon);
     const all = actorAmmoItems(actor);
-    if (!all.length) return { kind, items: [], noAmmoAtAll: true };
-    const byStock = arr => [...arr].sort((a, b) => ammoCountOf(b) - ammoCountOf(a));
-
-    const pickId = String(weapon?.getFlag?.(MODULE_ID, FLAG_AMMO_PICK) ?? "").trim();
-    const picked = pickId ? all.find(it => it.id === pickId) : null;
-    if (picked) {
-        const cls = ammoClassOf(picked);
-        const rest = all.filter(it => it.id !== picked.id && ammoClassOf(it) === cls && ammoCountOf(it) > 0);
-        if (ammoCountOf(picked) > 0) return { kind, items: [picked, ...byStock(rest)], noAmmoAtAll: false };
-        if (rest.length) return { kind, items: byStock(rest), noAmmoAtAll: false };
-        return { kind, items: [], noAmmoAtAll: false, pickedEmpty: picked.name };
+    const pick = weapon.getFlag?.(MODULE_ID, FLAG_AMMO_PICK);
+    const pool = all.filter(i => compatibleAmmo(weapon, i)).sort((a, b) => ammoCountOf(b) - ammoCountOf(a));
+    const picked = pick && pool.find(i => i.id === pick);
+    if (pick && !picked) return { kind, items: [], invalidPick: true };
+    const available = pool.filter(i => ammoCountOf(i));
+    const current = loadedAmmoClass(weapon);
+    let cls = picked ? ammoClassOf(picked) : current;
+    if (!picked && kind === "bullet" && !cls?.startsWith("bullet:")) {
+        cls = "bullet:" + (weapon.system.ammoLoaded || "regular");
     }
-
-    let pool;
-    if (kind === "grenade") {
-        const gren = all.filter(it => isGrenadeAmmo(it) && ammoCountOf(it) > 0);
-        const mini = gren.filter(it => /мини|подствольн/.test(normText(it.name)));
-        pool = mini.length ? mini : gren;
-    } else {
-        const loaded = String(weapon?.system?.ammoLoaded ?? "regular").toLowerCase();
-        pool = all.filter(it =>
-            ammoSubtype(it) === "AMMUNITION" && ammoCountOf(it) > 0 && (bulletTypeKey(it) ?? "regular") === loaded
-        );
+    if (!picked && kind !== "bullet" && !available.some(i => ammoClassOf(i) === cls)) {
+        const mini = kind === "grenade" && available.find(i => /мини|подствольн/.test(normText(i.name)));
+        cls = ammoClassOf(mini || available[0]);
     }
-    return { kind, items: byStock(pool), noAmmoAtAll: false };
+    const items = available.filter(i => ammoClassOf(i) === cls);
+    if (picked && items.includes(picked)) items.unshift(...items.splice(items.indexOf(picked), 1));
+    return { kind, items, noAmmoAtAll: !all.length };
 }
 
-// Списывает take патронов (поштучно) из стопки: system.count — число патронов в ней.
-async function spendAmmoFromItem(item, take) {
-    const count = ammoCountOf(item);
-    const used = Math.min(count, Math.max(0, Math.floor(Number(take) || 0)));
-    const left = count - used;
-    await item.update({ "system.count": left });
-    return left;
-}
+const reloadQueues = new Map();
 
 async function sr6ruReloadWeapon(actor, weapon) {
-    const cap = clampInt(weapon?.system?.ammocap, 0, 1000000);
-    if (!actor || !weapon || cap <= 0) return false;
-    const cur = clampInt(weapon?.system?.ammocount, 0, cap);
-
-    const plan = reloadAmmoPlan(actor, weapon);
-    if (plan.noAmmoAtAll) return false; // в инвентаре нет боеприпасов вовсе — система заряжает как раньше
-    if (!plan.items.length) {
-        const msg = plan.pickedEmpty
-            ? `SR6-RU | «${weapon.name}»: выбранный боеприпас «${plan.pickedEmpty}» кончился — перезарядка отменена.`
-            : `SR6-RU | «${weapon.name}»: в инвентаре нет подходящего боеприпаса — перезарядка отменена.`;
-        ui.notifications?.warn(msg);
-        return true;
-    }
-
-    const item = plan.items[0];
-    const grenade = isGrenadeAmmo(item);
-    const prev = weapon.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO) ?? null;
-    const wantClass = ammoClassOf(item);
-    const prevClass = loadedAmmoClass(weapon);
-    // Тот же класс боеприпаса (тип пули / название гранаты), даже если стопка в инвентаре другая —
-    // дозаряжаем только недостающее. Другой класс — полная замена магазина.
-    const sameType = !!prev && prevClass === wantClass;
-    const need = sameType ? (cap - cur) : cap;
-    if (need <= 0) {
-        ui.notifications?.info(`«${weapon.name}» уже заряжено полностью (${cur}/${cap}).`);
-        return true;
-    }
-
-    const totals = plan.items.map(it => ammoCountOf(it));
-    const totalBefore = totals.reduce((a, b) => a + b, 0);
-    let rem = need;
-    let taken = 0;
-    for (let i = 0; i < plan.items.length && rem > 0; i++) {
-        const avail = totals[i];
-        if (avail <= 0) continue;
-        const take = Math.min(rem, avail);
-        try {
-            await spendAmmoFromItem(plan.items[i], take);
-        } catch (err) {
-            console.warn("SR6-RU | не удалось списать боеприпас", err);
-            break;
-        }
-        taken += take;
-        rem -= take;
-    }
-    if (taken <= 0) {
-        ui.notifications?.warn(`«${weapon.name}»: у «${item.name}» не осталось патронов — перезарядка отменена.`);
-        return true;
-    }
-    const leftTotal = totalBefore - taken;
-
-    // При смене типа боеприпаса невыстреленные патроны старого магазина возвращаем в его стопку.
-    if (!sameType && cur > 0 && prev?.itemId) {
-        try {
-            const old = actorAmmoItems(actor).find(it => it.id === prev.itemId);
-            if (old) await old.update({ "system.count": ammoCountOf(old) + cur });
-        } catch (err) {
-            console.warn("SR6-RU | не удалось вернуть остаток старого боеприпаса", err);
-        }
-    }
-
-    const newAmmo = Math.min(cap, (sameType ? cur : 0) + taken);
-
-    const fields = { "system.ammocount": newAmmo };
-    if (grenade) {
-        fields["system.dmg"] = Number(item.system?.dmg) || 0;
-        fields["system.stun"] = !!item.system?.stun;
-        fields["system.ammoLoaded"] = "regular";
-    }
-    await weapon.update(fields);
-
+    if (!actor?.items?.get || !weapon?.id) return ui.notifications?.warn?.("Оружие не найдено на листе.");
+    const key = actor.uuid || actor;
+    const task = (reloadQueues.get(key) ?? Promise.resolve()).catch(() => {}).then(() =>
+        reloadFromStock(actor, actor.items.get(weapon.id)));
+    reloadQueues.set(key, task);
     try {
-        await weapon.setFlag(MODULE_ID, FLAG_LOADED_AMMO, {
-            itemId: item.id,
-            name: item.name,
-            ammoClass: wantClass,
-            dmg: Number(item.system?.dmg) || 0,
-            dmgDef: String(item.system?.dmgDef ?? ""),
-            stun: !!item.system?.stun
-        });
-    } catch (err) {
-        console.warn("SR6-RU | не удалось сохранить заряженный боеприпас", err);
+        await task;
+    } finally {
+        if (reloadQueues.get(key) === task) reloadQueues.delete(key);
     }
+}
 
-    if (grenade) {
-        const dmgNote = item.system?.dmgDef ? ` · урон: ${item.system.dmgDef}` : "";
-        ui.notifications?.info(`«${weapon.name}»: заряжено ${newAmmo}/${cap} — ${item.name}${dmgNote} (осталось ${leftTotal} шт.)`);
-    } else {
-        ui.notifications?.info(`«${weapon.name}»: заряжено ${newAmmo}/${cap} — ${item.name} (списано ${taken} патр., осталось ${leftTotal} патр.)`);
+// Проверяем сохранённые поля, а не длину ответа: Foundry может пропускать
+// неизменившиеся документы. При частичной записи откатываем только свои поля.
+async function saveReload(actor, updates) {
+    const read = (id, path) => {
+        const item = actor.items.get(id);
+        return foundry.utils.getProperty(item?._source ?? item ?? {}, path);
+    };
+    const fields = updates.flatMap(({ _id, ...data }) => Object.entries(data).map(([path, value]) =>
+        ({ id: _id, path, value, before: structuredClone(read(_id, path)) })));
+    const equal = (a, b) => a === b || (a != null && b != null && typeof a === "object" && typeof b === "object"
+        && Object.entries(b).every(([k, v]) => a[k] === v));
+    try {
+        await actor.updateEmbeddedDocuments("Item", updates);
+        if (!fields.every(f => equal(read(f.id, f.path), f.value))) throw Error("Неполная запись магазина");
+    } catch (err) {
+        const restore = new Map();
+        for (const { id, path, value, before } of fields) {
+            const now = read(id, path);
+            if (!equal(now, value) || (equal(now, before) && equal(before, now))) continue;
+            const patch = restore.get(id) ?? { _id: id };
+            if (before === undefined) patch[path.replace(/([^.]+)$/, "-=$1")] = null;
+            else {
+                patch[path] = before;
+                if (before && typeof before === "object") {
+                    for (const k of Object.keys(value)) if (!(k in before)) patch[path + ".-=" + k] = null;
+                }
+            }
+            restore.set(id, patch);
+        }
+        if (restore.size) await actor.updateEmbeddedDocuments("Item", [...restore.values()]);
+        if (!fields.every(f => equal(read(f.id, f.path), f.before) && equal(f.before, read(f.id, f.path)))) {
+            throw Error("Не удалось вернуть остатки, проверьте инвентарь вручную", { cause: err });
+        }
+        throw err;
     }
-    return true;
+}
+
+async function reloadFromStock(actor, weapon, confirmedClass = null) {
+    const warn = msg => ui.notifications?.warn?.("SR6-RU | " + msg);
+    if (!isWeaponGear(weapon)) return warn("Оружие не найдено.");
+    const cap = Number(weapon.system.ammocap);
+    const cur = Number(weapon.system.ammocount ?? 0);
+    if (!Number.isSafeInteger(cap) || cap <= 0 || !Number.isSafeInteger(cur) || cur < 0 || cur > cap) {
+        return warn("Проверьте ёмкость и остаток магазина.");
+    }
+    const plan = reloadAmmoPlan(actor, weapon);
+    if (plan.invalidPick) return warn("Выбранная стопка пропала или несовместима. Выберите боеприпас заново.");
+    if (plan.noAmmoAtAll && settingOn("freeReload")) {
+        return saveReload(actor, [{ _id: weapon.id, "system.ammocount": cap }]);
+    }
+    const item = plan.items[0];
+    if (!item) return warn("Нет подходящего боеприпаса. Проверьте выбор на листе оружия.");
+    const prev = weapon.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO);
+    const old = loadedAmmoClass(weapon) ?? confirmedClass;
+    const cls = ammoClassOf(item);
+    const same = old === cls;
+    const updates = [];
+    if (cur && !old) {
+        if (!weapon.getFlag?.(MODULE_ID, FLAG_AMMO_PICK)) {
+            return warn("Неизвестный заряд. Выберите стопку текущего боеприпаса на листе оружия.");
+        }
+        const Dialog = globalThis.foundry?.applications?.api?.DialogV2;
+        const confirmed = await Dialog?.confirm?.({
+            window: { title: "Уточните прежний заряд" },
+            content: "<p>В магазине уже тот же боеприпас, что в выбранной стопке? Подтвердите для дозарядки.</p>",
+            defaultYes: false
+        });
+        if (!confirmed) return;
+        if (actor.items.get(weapon.id) !== weapon || Number(weapon.system.ammocount) !== cur
+            || actor.items.get(item.id) !== item || weapon.getFlag(MODULE_ID, FLAG_AMMO_PICK) !== item.id
+            || ammoClassOf(item) !== cls) {
+            return warn("Выбор изменился. Повторите перезарядку.");
+        }
+        return reloadFromStock(actor, weapon, cls);
+    }
+    if (cur && !same) {
+        const stock = actorAmmoItems(actor).find(i => i.id === prev?.itemId && ammoClassOf(i) === old)
+            ?? actorAmmoItems(actor).find(i => compatibleAmmo(weapon, i) && ammoClassOf(i) === old);
+        if (!stock || !Number.isSafeInteger(Number(stock.system.count)) || Number(stock.system.count) < 0) {
+            return warn("Некуда вернуть прежний заряд. Восстановите стопку старого типа.");
+        }
+        updates.push({ _id: stock.id, "system.count": ammoCountOf(stock) + cur });
+    }
+    let count = same ? cur : 0;
+    for (const stack of plan.items) {
+        if (count >= cap) break;
+        const take = Math.min(cap - count, ammoCountOf(stack));
+        updates.push({ _id: stack.id, "system.count": ammoCountOf(stack) - take });
+        count += take;
+    }
+    const projectile = plan.kind === "grenade" || plan.kind === "rocket";
+    const wasProjectile = /^(grenade|rocket):/.test(old);
+    if (wasProjectile && !projectile && prev?.baseDmg == null) {
+        return warn("Старый заряд без исходного урона. Восстановите оружие из компендиума.");
+    }
+    const baseDmg = wasProjectile ? prev?.baseDmg ?? null : Number(weapon.system.dmg) || 0;
+    const baseStun = wasProjectile ? prev?.baseStun ?? null : !!weapon.system.stun;
+    const loaded = {
+        itemId: item.id, name: item.name, ammoClass: cls, baseDmg, baseStun,
+        dmg: Number(item.system.dmg) || 0, dmgDef: String(item.system.dmgDef ?? ""), stun: !!item.system.stun
+    };
+    const fields = {
+        _id: weapon.id, "system.ammocount": count,
+        "system.ammoLoaded": plan.kind === "bullet" ? bulletTypeKey(item) : "regular",
+        "flags.sr6-ru.loadedAmmo": loaded
+    };
+    if (projectile || wasProjectile) {
+        fields["system.dmg"] = projectile ? loaded.dmg : baseDmg;
+        fields["system.stun"] = projectile ? loaded.stun : baseStun;
+    }
+    updates.push(fields);
+    await saveReload(actor, updates);
+    const left = plan.items.reduce((n, i) => n + ammoCountOf(actor.items.get(i.id)), 0);
+    ui.notifications?.info?.(weapon.name + ": " + count + "/" + cap + " · " + item.name + " (осталось " + left + " шт.)");
 }
 
 async function patchAmmoTracking() {
-    try {
-        const mod = await import("/systems/shadowrun6-eden/module/applications/sheets/SR6ActorSheet.js");
-        const proto = mod?.default?.prototype;
-        if (proto && typeof proto._onWeaponAmmoReload === "function" && !proto.__sr6ruAmmoPatched) {
-            const orig = proto._onWeaponAmmoReload;
-            proto._onWeaponAmmoReload = async function (event) {
-                if (settingOn("ammoTracking")) {
-                    try {
-                        event?.preventDefault?.();
-                        const uuid = event?.currentTarget?.dataset?.itemUuid;
-                        const weapon = uuid ? await fromUuid(uuid) : null;
-                        const actor = this?.actor ?? weapon?.actor ?? null;
-                        if (weapon && await sr6ruReloadWeapon(actor, weapon)) return;
-                    } catch (err) {
-                        console.warn("SR6-RU | ошибка перезарядки (лист актёра)", err);
-                    }
+    for (const [file, method] of [["SR6ActorSheet", "_onWeaponAmmoReload"], ["SR6ItemSheet", "_weaponReload"]]) {
+        try {
+            const mod = await import("/systems/shadowrun6-eden/module/applications/sheets/" + file + ".js");
+            const proto = mod.default?.prototype;
+            const orig = proto?.[method];
+            if (typeof orig !== "function" || proto.__sr6ruAmmoPatched) continue;
+            proto[method] = async function (event) {
+                try {
+                    event?.preventDefault?.();
+                    const uuid = event?.currentTarget?.dataset?.itemUuid;
+                    const weapon = file === "SR6ActorSheet" ? (uuid && await fromUuid(uuid)) : this.item ?? this.document;
+                    if (!weapon) return ui.notifications?.warn?.("Оружие не найдено.");
+                    const tracking = readSetting("ammoTracking");
+                    if (tracking === false) return orig.call(this, event);
+                    if (tracking !== true) return ui.notifications?.warn?.("Не удалось проверить настройку боеприпасов.");
+                    event?.stopPropagation?.();
+                    await sr6ruReloadWeapon(this.actor ?? ammoActorOf(weapon), weapon);
+                } catch (err) {
+                    console.warn("SR6-RU | ошибка перезарядки", err);
+                    ui.notifications?.error?.("Перезарядка прервана. Проверьте остатки: " + err.message);
                 }
-                return orig.call(this, event);
             };
             Object.defineProperty(proto, "__sr6ruAmmoPatched", { value: true });
-            console.log("SR6-RU | учёт боеприпасов подключён (лист актёра)");
+        } catch (err) {
+            console.warn("SR6-RU | не удалось подключить учёт боеприпасов: " + file, err);
         }
-    } catch (err) {
-        console.warn("SR6-RU | не удалось подключить учёт боеприпасов (лист актёра)", err);
-    }
-
-    try {
-        const mod = await import("/systems/shadowrun6-eden/module/applications/sheets/SR6ItemSheet.js");
-        const proto = mod?.default?.prototype;
-        if (proto && typeof proto._weaponReload === "function" && !proto.__sr6ruAmmoPatched) {
-            const orig = proto._weaponReload;
-            proto._weaponReload = async function (event) {
-                if (settingOn("ammoTracking")) {
-                    try {
-                        event?.preventDefault?.();
-                        event?.stopPropagation?.();
-                        const weapon = this?.item ?? this?.document ?? null;
-                        const actor = weapon?.actor ?? this?.actor ?? null;
-                        if (weapon && await sr6ruReloadWeapon(actor, weapon)) return;
-                    } catch (err) {
-                        console.warn("SR6-RU | ошибка перезарядки (лист предмета)", err);
-                    }
-                }
-                return orig.call(this, event);
-            };
-            Object.defineProperty(proto, "__sr6ruAmmoPatched", { value: true });
-            console.log("SR6-RU | учёт боеприпасов подключён (лист предмета)");
-        }
-    } catch (err) {
-        console.warn("SR6-RU | не удалось подключить учёт боеприпасов (лист предмета)", err);
     }
 }
 
@@ -1216,11 +1348,14 @@ function ammoActorOf(weapon) {
 function ammoPickOptions(weapon) {
     const actor = ammoActorOf(weapon);
     const pickId = String(weapon?.getFlag?.(MODULE_ID, FLAG_AMMO_PICK) ?? "");
-    const all = actor ? actorAmmoItems(actor) : [];
+    const all = actor ? actorAmmoItems(actor).filter(i => compatibleAmmo(weapon, i)) : [];
     all.sort((a, b) => ammoCountOf(b) - ammoCountOf(a));
     let opts = `<option value="">${all.length
         ? "Авто (по типу патронов / самый многочисленный)"
-        : "Авто — боеприпасов в инвентаре не найдено"}</option>`;
+        : "Авто: совместимых боеприпасов не найдено"}</option>`;
+    if (pickId && !all.some(i => i.id === pickId)) {
+        opts += '<option value="missing" disabled selected>Выберите боеприпас заново</option>';
+    }
     for (const it of all) {
         opts += `<option value="${it.id}"${it.id === pickId ? " selected" : ""}>${it.name} — ${ammoCountOf(it)} шт.</option>`;
     }
@@ -1236,7 +1371,7 @@ function buildWeaponAmmoBox(weapon) {
         ? `<p class="sr6-ru-ammo-current">Заряжено: ${loaded.name}${loaded.dmgDef ? ` · урон ${loaded.dmgDef}` : ""}</p>`
         : "";
     const emptyNote = count ? ""
-        : `<p class="sr6-ru-ammo-empty">Модуль не видит на листе этого персонажа предметов-боеприпасов (патроны и гранаты — тип «Боеприпасы»). Проверьте, что они лежат в инвентаре именно этого персонажа.</p>`;
+        : `<p class="sr6-ru-ammo-empty">Добавьте совместимый боеприпас в инвентарь этого персонажа и укажите количество.</p>`;
     box.innerHTML = `
         <h3>Модуль sr6-ru — боеприпас</h3>
         <div class="form-group">
@@ -1296,6 +1431,11 @@ function installAmmoConfig(app, html) {
 
         if (isWeaponGear(item) && Number(item.system?.ammocap) > 0) {
             if (!ammoActorOf(item)) return;
+            const selector = root.querySelector('select[name="system.ammoLoaded"]');
+            if (selector && Number(item.system.ammocount) > 0) {
+                selector.disabled = true;
+                selector.title = "Для смены заряда выберите стопку и перезарядите оружие";
+            }
             if (root.querySelector(".sr6-ru-ammo-config")) return;
             const box = buildWeaponAmmoBox(item);
             section.appendChild(box);
@@ -1315,7 +1455,7 @@ function annotateGrenadeDamage(dialog, html) {
         const item = prepared?.item;
         if (!item || String(prepared?.rollType ?? "") !== "weapon") return;
         const loaded = item.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO);
-        if (!loaded?.dmgDef) return;
+        if (!loaded?.dmgDef || !loadedAmmoClass(item)?.startsWith("grenade:")) return;
         const root = elementOf(html);
         if (!root || typeof root.querySelector !== "function") return;
         const el = root.querySelector("span[name='calcDamage']") ?? root.querySelector("td[name='calcDamage']");
@@ -1404,17 +1544,50 @@ function installActionCounter(app, html) {
 /* Подключение                                                          */
 /* ------------------------------------------------------------------ */
 
+// У редактора нет собственной проверки. Пустой skill в 4.0.11 иначе
+// передаётся в _getSkillPool и приводит к ошибке Unknown skill.
 Hooks.on("renderShadowrun6ActorSheetPC", (app, html, data) => {
+    if (game.system?.id !== "shadowrun6-eden") return;
+    const root = elementOf(html);
+    for (const button of root?.querySelectorAll?.(".complexform-roll") ?? []) {
+        const form = app.actor?.items?.get?.(button.dataset.itemId);
+        if (form?.system.genesisID !== "editor" || form.system.skill || button.dataset.sr6ruEditor) continue;
+        button.dataset.sr6ruEditor = "1";
+        button.addEventListener("click", event => {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            ui.notifications?.info?.("Редактор: выполните «Редактировать файл» без требования доступа. Угасание 3.");
+        }, true);
+    }
     installDrainPanel(app, html);
     installActionCounter(app, html);
 });
 
 Hooks.on("renderSR6ItemSheet", (app, html, data) => {
+    if (game.system?.id !== "shadowrun6-eden") return;
+    const root = elementOf(html);
+    root?.closest?.(".shadowrun6.sheet.item")?.classList.toggle("sr6-ru-layout", settingOn("itemSheetLayout"));
+    if (!settingOn("focusAuto")) root?.querySelector(".sr6-ru-focus-config")?.remove();
+    if (!settingOn("ammoTracking")) root?.querySelector(".sr6-ru-ammo-config")?.remove();
     installFocusConfig(app, html);
     installAmmoConfig(app, html);
 });
 
+Hooks.on("preUpdateItem", (item, change) => {
+    if (game.system?.id !== "shadowrun6-eden" || !item.getFlag?.(MODULE_ID, "bow")) return;
+    const value = change.system?.rating ?? change["system.rating"];
+    if (value == null) return;
+    const rating = clampInt(value, 1, 14);
+    const dmg = Math.ceil(rating / 2);
+    delete change["system.rating"];
+    Object.assign(change.system ??= {}, {
+        rating, dmg, attackRating: [dmg, rating, Math.ceil(rating / 4), 0, 0],
+        price: 100 + rating * 10, avail: Math.ceil(rating / 3)
+    });
+});
+
 Hooks.once("ready", async () => {
+    if (game.system?.id !== "shadowrun6-eden") return;
     await patchSpellTemplate();
     try {
         patchActorSustainedModifier();
