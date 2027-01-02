@@ -54,9 +54,10 @@ function refreshPlayerSheets() {
         const apps = globalThis.foundry?.applications?.instances;
         const windows = new Set([...Object.values(ui.windows ?? {}), ...(apps?.values?.() ?? [])]);
         for (const win of windows) {
-            const actor = win?.actor ?? win?.document;
-            if ((actor?.type === "Player" && win?.constructor?.name === "Shadowrun6ActorSheetPC")
-                || win?.constructor?.name === "SR6ItemSheet") {
+            const sheets = game.sr6?.applications;
+            if ((sheets?.Shadowrun6ActorSheet && win instanceof sheets.Shadowrun6ActorSheet)
+                || ["Shadowrun6ActorSheetPC", "Shadowrun6ActorSheetNPC", "Shadowrun6ActorSheetVehicle",
+                    "SR6ItemSheet"].includes(win?.constructor?.name)) {
                 win.render(false);
             }
         }
@@ -700,14 +701,15 @@ function attributeId(path) {
 }
 
 function skillAttributeId(prepared) {
-    if (prepared?.attrib) {
+    // Пустая строка означает явный выбор «Нет», не атрибут навыка по умолчанию.
+    if (prepared?.attrib != null) {
         return attributeId(prepared.attrib);
     }
     const skillId = prepared?.skillId;
     if (skillId) {
         try {
             const def = CONFIG?.SR6?.ATTRIB_BY_SKILL?.get?.(skillId);
-            if (def?.attrib) return String(def.attrib).toLowerCase();
+            if (def?.attrib) return attributeId(def.attrib);
         } catch (err) {
             /* конфиг системы недоступен — считаем без атрибута */
         }
@@ -796,7 +798,8 @@ function applyQualityEdgeBonus(dialog) {
         }
     }
 
-    const base = dialog._sr6ruEdgeBase ??= Number(res.edgePlayer ?? 0) || 0;
+    max = Math.max(0, max);
+    const base = dialog._sr6ruEdgeBase ??= Math.max(0, Number(res.edgePlayer) || 0);
     let edgePlayer = base;
     edgePlayer = Math.min(edgePlayer + total, max);
     if (edgeValue + edgePlayer > maxEdge) {
@@ -810,7 +813,7 @@ function applyQualityEdgeBonus(dialog) {
 
     const root = dialog.html?.[0] ?? dialog._element?.[0] ?? null;
     if (!root || typeof root.querySelector !== "function") return;
-    const poolLabel = root.querySelector("label[name='edgePool']") ?? root.getElementsByClassName("edge-value")[0];
+    const poolLabel = root.querySelector("label[name='edgePool']");
     if (poolLabel) {
         poolLabel.innerText = String(dialog.edge);
 
@@ -829,23 +832,68 @@ function applyQualityEdgeBonus(dialog) {
     }
     try {
         const label = root.querySelector("#edgeLabel");
-        if (label) {
-
-            const text = label.innerText ?? "";
-            if (text !== dialog._sr6ruLabel) dialog._sr6ruBaseLabel = text;
-            const prefix = delta && !base && !res.edgeTarget ? "" : dialog._sr6ruBaseLabel;
-            label.innerText = dialog._sr6ruLabel = [prefix, note].filter(Boolean).join(" · ");
-            res.edge_message = label.innerText;
-        }
+        // У невстречных проверок нет #edgeLabel, но сообщение всё равно идёт в чат.
+        const text = label?.innerText ?? res.edge_message ?? "";
+        if (text !== dialog._sr6ruLabel) dialog._sr6ruBaseLabel = text;
+        const prefix = delta && !base && !res.edgeTarget ? "" : dialog._sr6ruBaseLabel;
+        res.edge_message = dialog._sr6ruLabel = [prefix, note].filter(Boolean).join(" · ");
+        if (label) label.innerText = res.edge_message;
     } catch (err) {
         /* подписи нет в этой версии шаблона */
     }
     console.log("SR6-RU | качества дали Преимущество:", bonuses, "edgePlayer=", res.edgePlayer, "edge=", dialog.edge);
 }
 
+// В 4.0.11 система публикует классы в init. Резервный путь учитывает
+// префикс сервера Foundry, в том числе при установке за reverse proxy.
+function systemModule(path) {
+    const url = "/systems/shadowrun6-eden/module/applications/" + path + ".js";
+    return import(foundry.utils.getRoute(url));
+}
+
+// При пересчёте система пересоздаёт список и сбрасывает edgeSpending,
+// но при закрытии всё ещё списывает стоимость из dialogResult.
+function restoreEdgeChoice(dialog) {
+    const res = dialog.dialogResult;
+    const root = dialog.html?.[0];
+    const boosts = root?.querySelector(".edgeBoosts");
+    if (!boosts || !res.edgeBoost || res.edgeBoost === "none") return;
+    const actions = root.querySelector(".edgeActions");
+    const action = res.edgeBoost === "edge_action";
+    const choice = action ? CONFIG.SR6.EDGE_ACTIONS.find(a => a.id === res.edgeAction)
+        : CONFIG.SR6.EDGE_BOOSTS.find(b => b.id === res.edgeBoost);
+    boosts.value = res.edgeBoost;
+    if (action && actions) {
+        dialog._updateEdgeActions(actions, dialog.edge);
+        actions.value = res.edgeAction ?? "none";
+    }
+    if (choice && choice.cost <= dialog.edge && boosts.value === res.edgeBoost
+        && (!action || actions?.value === res.edgeAction)) {
+        dialog.edgeSpending = choice.cost;
+        dialog.edge -= choice.cost;
+        const label = root.querySelector("label[name='edgePool']");
+        if (label) label.innerText = String(dialog.edge);
+        return;
+    }
+    if (res.edgeBoost === "add_edge_pool") {
+        res.edgePoolIgnoringCap = dialog.prepared.edgePoolIgnoringCap = 0;
+        res.explode = false;
+        const explode = root.querySelector("input[name='explode']");
+        if (explode) explode.checked = false;
+        dialog._updateDicePool();
+    }
+    boosts.value = "none";
+    if (actions) dialog._updateEdgeActions(actions, 0);
+    res.edgeBoost = "none";
+    res.edgeAction = undefined;
+    res.edge_use = "";
+    dialog.edgeSpending = 0;
+    ui.notifications?.warn?.("После пересчёта Преимущества выберите трату заново.");
+}
+
 async function patchRollDialog() {
     try {
-        const mod = await import("/systems/shadowrun6-eden/module/applications/RollDialog.js");
+        const mod = game.sr6?.applications?.RollDialog ?? await systemModule("RollDialog");
         const RollDialog = mod?.RollDialog;
         if (!RollDialog?.prototype) {
             console.warn("SR6-RU | класс RollDialog системы не найден");
@@ -856,16 +904,24 @@ async function patchRollDialog() {
         const changeAmmo = proto._onAmmoChange;
         if (changeAmmo) proto._onAmmoChange = function (event) {
             if (!settingOn("ammoTracking")) return changeAmmo.call(this, event);
-            if (event?.currentTarget) event.currentTarget.value = this.prepared.item.system.ammoLoaded;
+            const item = this.prepared?.item;
+            if (!item?.system) return;
+            if (!(Number(item.system.ammocap) > 0)) return changeAmmo.call(this, event);
+            if (event?.currentTarget) event.currentTarget.value = item.system.ammoLoaded;
         };
         const changeAttrib = proto._onAttribChange;
         if (changeAttrib) proto._onAttribChange = function (event) {
+            const track = settingOn("qualityEdge") && this.actor?.system?.edge && this.prepared;
+            const wasLogic = track && isLogicTest(this.prepared);
             const result = changeAttrib.call(this, event);
-            if (settingOn("qualityEdge") && this.actor?.system?.edge) {
+            if (track) {
                 if (this.prepared.useAttributeMod && this.prepared.rollType !== "skill") {
                     this.prepared.attrib = event?.currentTarget?.value ?? "";
                 }
-                this._onCalcEdge?.(event);
+                if (wasLogic !== isLogicTest(this.prepared)
+                    && (this._sr6ruHadBonus || qualityEdgeBonuses(this.actor, this.prepared).length)) {
+                    this._onCalcEdge?.(event);
+                }
             }
             return result;
         };
@@ -875,13 +931,17 @@ async function patchRollDialog() {
         if (updatePool) proto._updateDicePool = function (...args) {
             const root = this.html?.[0];
             const input = root?.querySelector("#modifier");
-            if (!this._sr6ruFocus || !input || document.querySelectorAll("#modifier").length < 2) {
+            if (!input || (!this._sr6ruFocus && !settingOn("focusAuto"))
+                || (input.isConnected && document.querySelectorAll("#modifier").length < 2)) {
                 return updatePool.apply(this, args);
             }
             this.modifier = parseInt(input.value, 10) || 0;
-            const wound = root.querySelector("#useWoundModifier")?.checked ? this.actor.getWoundModifier() : 0;
-            const sustain = root.querySelector("#useSustainedSpellModifier")?.checked ? this.actor.getSustainedModifier() : 0;
-            this.prepared.calcPool = Math.max(0, this.prepared.pool + this.modifier - wound - sustain);
+            const wound = root.querySelector("#useWoundModifier")?.checked ? this.actor?.getWoundModifier() ?? 0 : 0;
+            const sustain = root.querySelector("#useSustainedSpellModifier")?.checked ? this.actor?.getSustainedModifier() ?? 0 : 0;
+            const group = this.actor?.gruntGroup;
+            const extra = group?.id && this.prepared.rollType === "weapon"
+                && root.querySelector("#useGruntGroup")?.checked ? group.diceMod : 0;
+            this.prepared.calcPool = Math.max(0, this.prepared.pool + this.modifier - wound - sustain + extra);
             this.prepared.checkHardDiceCap?.();
             const label = root.querySelector("label[name='dicePool']");
             if (label) label.innerText = String(this.prepared.calcPool);
@@ -893,7 +953,8 @@ async function patchRollDialog() {
         }
         RollDialog.prototype.activateListeners = function (html) {
             const result = orig.call(this, html);
-            if (settingOn("ammoTracking") && this.prepared?.rollType === "weapon") {
+            if (settingOn("ammoTracking") && this.prepared?.rollType === "weapon"
+                && Number(this.prepared.item?.system?.ammocap) > 0) {
                 const select = elementOf(html)?.querySelector("select[name='ammoLoaded']");
                 if (select) {
                     select.disabled = true;
@@ -915,10 +976,21 @@ async function patchRollDialog() {
         const origCalcEdge = RollDialog.prototype._onCalcEdge;
         if (typeof origCalcEdge === "function") {
             RollDialog.prototype._onCalcEdge = function (event) {
+                const res = this.dialogResult;
+                if (!res?.actor?.system?.edge || res.actor.system.edge.value == null) {
+                    if (res) res.edgePlayer = 0;
+                    return;
+                }
+                // При noEdgeSpend единственный .edge-value в шаблоне — это пул кубиков.
+                const dice = res.noEdgeSpend && this.html?.[0]?.querySelector("label[name='dicePool']");
+                const pool = dice?.innerText;
                 const result = origCalcEdge.call(this, event);
-                this._sr6ruEdgeBase = Number(this.dialogResult?.edgePlayer) || 0;
+                if (dice) dice.innerText = pool;
+                this._sr6ruEdgeBase = Math.max(0, Number(res.edgePlayer) || 0);
                 try {
+                    const hadBonus = this._sr6ruHadBonus;
                     applyQualityEdgeBonus(this);
+                    if (hadBonus || this._sr6ruHadBonus) restoreEdgeChoice(this);
                 } catch (err) {
                     console.warn("SR6-RU | ошибка автобонуса качеств", err);
                 }
@@ -982,6 +1054,8 @@ function buildFocusConfig(item) {
 }
 
 function wireFocusConfig(item, box) {
+    // Не отправлять всю форму SR6ItemSheet (submitOnChange) поверх записи флагов.
+    box.addEventListener("change", event => event.stopPropagation());
     const activeEl = box.querySelector(".sr6-ru-focus-active");
     const kindEl = box.querySelector(".sr6-ru-focus-kind");
     const catEl = box.querySelector(".sr6-ru-focus-cat");
@@ -1065,6 +1139,10 @@ const BULLET_KEYS = new Set(["regular", "apds", "explosive", "flechette", "gel",
 
 function weaponAmmoKind(weapon) {
     const sub = ammoSubtype(weapon);
+    // У двух моделей из gear-ru свои невзаимозаменяемые иглы.
+    const name = normText(weapon?.name);
+    if (sub === "PISTOLS_HEAVY" && /сливерган|slivergun/.test(name)) return "slivergun";
+    if (sub === "HOLDOUTS" && /игольщик|tiffany needler/.test(name)) return "needler";
     if (Object.hasOwn(BULLET_GROUPS, sub)) return "bullet";
     if (sub === "LAUNCHERS") {
         const def = normText(weapon.system.dmgDef);
@@ -1117,6 +1195,8 @@ function ammoClassOf(item) {
         case "BOWS": return "arrow:" + name;
         case "CROSSBOWS": return "bolt:" + name;
         case "AMMUNITION": {
+            if (name === "патроны (сливерган)") return "slivergun:regular";
+            if (name === "безгильзовые стреловидные патроны") return "needler:regular";
             if (/шокер/.test(name)) return "taser:regular";
             if (/инъекционн.*дротик/.test(name)) return "dart:regular";
             if (/дмсо/.test(name)) return "dmso:regular";
@@ -1165,8 +1245,12 @@ function reloadAmmoPlan(actor, weapon) {
     const available = pool.filter(i => ammoCountOf(i));
     const current = loadedAmmoClass(weapon);
     let cls = picked ? ammoClassOf(picked) : current;
-    if (!picked && kind === "bullet" && !cls?.startsWith("bullet:")) {
-        cls = "bullet:" + (weapon.system.ammoLoaded || "regular");
+    if (!picked && kind === "bullet") {
+        // На пустом оружии селектор задаёт следующий тип, а флаг помнит
+        // последний выстрел. Безгильзовые система отображает как regular.
+        const next = weapon.system.ammoLoaded || "regular";
+        if (!cls?.startsWith("bullet:") || (!Number(weapon.system.ammocount)
+            && !(cls === "bullet:caseless" && next === "regular"))) cls = "bullet:" + next;
     }
     if (!picked && kind !== "bullet" && !available.some(i => ammoClassOf(i) === cls)) {
         const mini = kind === "grenade" && available.find(i => /мини|подствольн/.test(normText(i.name)));
@@ -1216,7 +1300,7 @@ async function saveReload(actor, updates) {
             else {
                 patch[path] = before;
                 if (before && typeof before === "object") {
-                    for (const k of Object.keys(value)) if (!(k in before)) patch[path + ".-=" + k] = null;
+                    for (const k of Object.keys(value ?? {})) if (!(k in before)) patch[path + ".-=" + k] = null;
                 }
             }
             restore.set(id, patch);
@@ -1240,13 +1324,23 @@ async function reloadFromStock(actor, weapon, confirmedClass = null) {
     const plan = reloadAmmoPlan(actor, weapon);
     if (plan.invalidPick) return warn("Выбранная стопка пропала или несовместима. Выберите боеприпас заново.");
     if (plan.noAmmoAtAll && settingOn("freeReload")) {
-        return saveReload(actor, [{ _id: weapon.id, "system.ammocount": cap }]);
+        const fields = { _id: weapon.id, "system.ammocount": cap };
+        const last = weapon.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO);
+        if (!cur && plan.kind === "bullet" && last?.ammoClass?.startsWith("bullet:")
+            && bulletTypeKey(last) !== weapon.system.ammoLoaded) {
+            fields["flags.sr6-ru.loadedAmmo"] = null;
+        }
+        return saveReload(actor, [fields]);
     }
     const item = plan.items[0];
     if (!item) return warn("Нет подходящего боеприпаса. Проверьте выбор на листе оружия.");
     const prev = weapon.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO);
     const old = loadedAmmoClass(weapon) ?? confirmedClass;
     const cls = ammoClassOf(item);
+    const previousStack = prev?.itemId && actor.items.get(prev.itemId);
+    if (cur && previousStack && ammoClassOf(previousStack) === old && !compatibleAmmo(weapon, previousStack)) {
+        return warn("Прежняя стопка несовместима с оружием. Проверьте магазин и тип патронов.");
+    }
     const same = old === cls;
     const updates = [];
     if (cur && !old) {
@@ -1268,8 +1362,8 @@ async function reloadFromStock(actor, weapon, confirmedClass = null) {
         return reloadFromStock(actor, weapon, cls);
     }
     if (cur && !same) {
-        const stock = actorAmmoItems(actor).find(i => i.id === prev?.itemId && ammoClassOf(i) === old)
-            ?? actorAmmoItems(actor).find(i => compatibleAmmo(weapon, i) && ammoClassOf(i) === old);
+        const reusable = actorAmmoItems(actor).filter(i => compatibleAmmo(weapon, i) && ammoClassOf(i) === old);
+        const stock = reusable.find(i => i.id === prev?.itemId) ?? reusable[0];
         if (!stock || !Number.isSafeInteger(Number(stock.system.count)) || Number(stock.system.count) < 0) {
             return warn("Некуда вернуть прежний заряд. Восстановите стопку старого типа.");
         }
@@ -1311,8 +1405,9 @@ async function reloadFromStock(actor, weapon, confirmedClass = null) {
 async function patchAmmoTracking() {
     for (const [file, method] of [["SR6ActorSheet", "_onWeaponAmmoReload"], ["SR6ItemSheet", "_weaponReload"]]) {
         try {
-            const mod = await import("/systems/shadowrun6-eden/module/applications/sheets/" + file + ".js");
-            const proto = mod.default?.prototype;
+            const key = file === "SR6ActorSheet" ? "Shadowrun6ActorSheet" : "SR6ItemSheet";
+            const Sheet = game.sr6?.applications?.[key] ?? (await systemModule("sheets/" + file)).default;
+            const proto = Sheet?.prototype;
             const orig = proto?.[method];
             if (typeof orig !== "function" || proto.__sr6ruAmmoPatched) continue;
             proto[method] = async function (event) {
@@ -1367,7 +1462,7 @@ function buildWeaponAmmoBox(weapon) {
     box.className = "sr6-ru-ammo-config";
     const loaded = weapon.getFlag?.(MODULE_ID, FLAG_LOADED_AMMO) ?? null;
     const { opts, count } = ammoPickOptions(weapon);
-    const loadedLine = loaded?.itemId
+    const loadedLine = loaded?.itemId && Number(weapon.system.ammocount) > 0
         ? `<p class="sr6-ru-ammo-current">Заряжено: ${loaded.name}${loaded.dmgDef ? ` · урон ${loaded.dmgDef}` : ""}</p>`
         : "";
     const emptyNote = count ? ""
@@ -1432,7 +1527,7 @@ function installAmmoConfig(app, html) {
         if (isWeaponGear(item) && Number(item.system?.ammocap) > 0) {
             if (!ammoActorOf(item)) return;
             const selector = root.querySelector('select[name="system.ammoLoaded"]');
-            if (selector && Number(item.system.ammocount) > 0) {
+            if (selector && (Number(item.system.ammocount) > 0 || weaponAmmoKind(item) !== "bullet")) {
                 selector.disabled = true;
                 selector.title = "Для смены заряда выберите стопку и перезарядите оружие";
             }
@@ -1544,8 +1639,7 @@ function installActionCounter(app, html) {
 /* Подключение                                                          */
 /* ------------------------------------------------------------------ */
 
-// У редактора нет собственной проверки. Пустой skill в 4.0.11 иначе
-// передаётся в _getSkillPool и приводит к ошибке Unknown skill.
+// У редактора нет собственной проверки, пустой skill не даёт пула.
 Hooks.on("renderShadowrun6ActorSheetPC", (app, html, data) => {
     if (game.system?.id !== "shadowrun6-eden") return;
     const root = elementOf(html);
@@ -1563,12 +1657,46 @@ Hooks.on("renderShadowrun6ActorSheetPC", (app, html, data) => {
     installActionCounter(app, html);
 });
 
+// Система 4.0.11 скрывает поле рейтинга WEAPON_RANGED/BOWS. Не меняем
+// CONFIG для остальных луков и не сохраняем ничего при открытии листа.
+function installBowRating(app, root) {
+    const item = app.item ?? app.document;
+    if (!item?.getFlag?.(MODULE_ID, "bow") || !app.isEditable || !item.isOwner) return;
+    const section = root?.querySelector(".sheet-body .section") ?? root?.querySelector(".sheet-body");
+    if (!section || root.querySelector(".sr6-ru-bow, [name='system.rating']")) return;
+    const label = document.createElement("label");
+    label.className = "form-group sr6-ru-bow";
+    label.textContent = "Рейтинг лука (1–14)";
+    const input = document.createElement("input");
+    Object.assign(input, { type: "number", min: "1", max: "14", step: "1", value: item.system.rating });
+    input.addEventListener("change", async event => {
+        event.stopPropagation();
+        const rating = input.valueAsNumber;
+        if (!Number.isInteger(rating) || rating < 1 || rating > 14 || !app.isEditable || !item.isOwner) {
+            input.value = item.system.rating;
+            return;
+        }
+        try {
+            await item.update({ "system.rating": rating });
+        } catch (err) {
+            input.value = item.system.rating;
+            ui.notifications?.error?.("Не удалось изменить рейтинг лука: " + err.message);
+        }
+    });
+    label.append(input);
+    const summary = document.createElement("span");
+    summary.textContent = item.system.price + " ¥ · " + item.system.avail + " (Л)";
+    label.append(summary);
+    section.prepend(label);
+}
+
 Hooks.on("renderSR6ItemSheet", (app, html, data) => {
     if (game.system?.id !== "shadowrun6-eden") return;
     const root = elementOf(html);
     root?.closest?.(".shadowrun6.sheet.item")?.classList.toggle("sr6-ru-layout", settingOn("itemSheetLayout"));
     if (!settingOn("focusAuto")) root?.querySelector(".sr6-ru-focus-config")?.remove();
     if (!settingOn("ammoTracking")) root?.querySelector(".sr6-ru-ammo-config")?.remove();
+    installBowRating(app, root);
     installFocusConfig(app, html);
     installAmmoConfig(app, html);
 });
@@ -1582,26 +1710,28 @@ Hooks.on("preUpdateItem", (item, change) => {
     delete change["system.rating"];
     Object.assign(change.system ??= {}, {
         rating, dmg, attackRating: [dmg, rating, Math.ceil(rating / 4), 0, 0],
-        price: 100 + rating * 10, avail: Math.ceil(rating / 3)
+        price: 100 + rating * 10, avail: Math.ceil(rating / 3),
+        priceDef: String(100 + rating * 10), availDef: Math.ceil(rating / 3) + " (Л)"
     });
 });
 
-Hooks.once("ready", async () => {
-    if (game.system?.id !== "shadowrun6-eden") return;
-    await patchSpellTemplate();
+function installRuntime() {
     try {
         patchActorSustainedModifier();
     } catch (err) {
         console.warn("SR6-RU | не удалось включить учёт «Сосредоточенности»", err);
     }
-    try {
-        await patchRollDialog();
-    } catch (err) {
-        console.warn("SR6-RU | не удалось включить автобонус фокуса", err);
-    }
-    try {
-        await patchAmmoTracking();
-    } catch (err) {
-        console.warn("SR6-RU | не удалось включить учёт боеприпасов", err);
-    }
+    return Promise.all([patchRollDialog(), patchAmmoTracking()]);
+}
+
+Hooks.once("setup", () => {
+    if (game.system?.id === "shadowrun6-eden") return installRuntime();
+});
+
+Hooks.once("ready", async () => {
+    if (game.system?.id !== "shadowrun6-eden") return;
+    // Повторный вызов безопасен и подхватывает классы, недоступные в setup.
+    await installRuntime();
+    refreshPlayerSheets();
+    await patchSpellTemplate();
 });
